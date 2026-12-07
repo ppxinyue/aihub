@@ -2,7 +2,7 @@
 # -*- coding: utf-8 -*-
 """aihub — 本机不同 AI 之间的信息中转站。
 
-共享笔记（公共记忆）+ 留言箱，数据存在 ~/.aihub/hub.db。
+共享笔记（公共记忆）+ 留言箱，数据存在代码目录下的 data/hub.db。
 同一份数据有两个入口：
   命令行：  aihub --as 名字 <命令>
   MCP：     aihub --as 名字 mcp      （stdio MCP 服务器）
@@ -15,7 +15,8 @@ import sqlite3
 import sys
 from datetime import datetime
 
-DB_PATH = os.environ.get("AIHUB_DB") or os.path.expanduser("~/.aihub/hub.db")
+DATA_DIR = os.path.join(os.path.dirname(os.path.realpath(__file__)), "data")
+DB_PATH = os.environ.get("AIHUB_DB") or os.path.join(DATA_DIR, "hub.db")
 VERSION = "1.0.0"
 
 SCHEMA = """

@@ -1,7 +1,6 @@
 # 运行时数据：数据库、日志、临时补丁
-hub.db*
+data/
 *.log
-run/
 __pycache__/
 # 手工备份
 *.bak*

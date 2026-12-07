@@ -5,7 +5,7 @@
 一个只做「消息转发」的中心：在群里 @agent，消息被转发到该 agent 自己的
 无界面会话（claude -p / codex exec / dsh headless），输出再转发回群里。
 会话保存在各 agent 自己的会话库中，可以回到原 app 里继续。
-只用 Python 标准库；数据与 aihub 共用 ~/.aihub/hub.db。
+只用 Python 标准库；数据与 aihub 共用代码目录下的 data/hub.db。
 """
 import argparse
 import hashlib
@@ -27,8 +27,9 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 HOME = os.path.expanduser("~")
 BASE = os.path.dirname(os.path.realpath(__file__))
-DB_PATH = os.environ.get("AIHUB_DB") or os.path.join(HOME, ".aihub", "hub.db")
-RUN_DIR = os.path.join(HOME, ".aihub", "run")
+DATA_DIR = os.path.join(BASE, "data")
+DB_PATH = os.environ.get("AIHUB_DB") or os.path.join(DATA_DIR, "hub.db")
+RUN_DIR = os.path.join(DATA_DIR, "run")
 GROUPS_DIR = os.path.join(HOME, "Documents", "aihub-groups")
 DSH_BIN = "/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh"
 CODEX_APP_BIN = "/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex"
