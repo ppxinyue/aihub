@@ -225,7 +225,7 @@ def fmt_overview(hub):
 
 # ---- MCP 服务器 ----
 INSTRUCTIONS = (
-    "aihub 是这台电脑上多个 AI（Claude Code、Codex、DeepSeek Harness 等）共用的信息中转站。"
+    "aihub 是这台电脑上多个 AI（Claude Code、Codex、DeepSeek Harness、Antigravity 等）共用的信息中转站。"
     "开始一项任务时先调用 hub_overview 看看其他 AI 留下的留言和笔记；"
     "得到值得其他 AI 知道的结论（用户偏好、项目背景、环境信息、做到一半的工作）时用 note_save 记下来；"
     "要交接或请另一个 AI 做事时用 message_send。不要存放密钥、密码等敏感信息。"
@@ -283,7 +283,7 @@ TOOLS = [
     },
     {
         "name": "message_send",
-        "description": "给另一个 AI（或用户）留言，对方下次查看收件箱时会看到。to 填对方名字（如 claude-code、codex、deepseek、user），或填 all 发给所有人。",
+        "description": "给另一个 AI（或用户）留言，对方下次查看收件箱时会看到。to 填对方名字（如 claude-code、codex、deepseek、antigravity、user），或填 all 发给所有人。",
         "inputSchema": {
             "type": "object",
             "properties": {

@@ -3,13 +3,14 @@
 """aihub chat — 多 agent 工作群。
 
 一个只做「消息转发」的中心：在群里 @agent，消息被转发到该 agent 自己的
-无界面会话（claude -p / codex exec / dsh headless），输出再转发回群里。
+无界面会话（claude -p / codex app-server / dsh headless / agy -p），输出再转发回群里。
 会话保存在各 agent 自己的会话库中，可以回到原 app 里继续。
 只用 Python 标准库；数据与 aihub 共用代码目录下的 data/hub.db。
 """
 import argparse
 import hashlib
 import json
+import mimetypes
 import os
 import queue
 import re
@@ -24,6 +25,7 @@ import uuid
 import webbrowser
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs, quote, unquote
 
 HOME = os.path.expanduser("~")
 BASE = os.path.dirname(os.path.realpath(__file__))
@@ -33,6 +35,11 @@ RUN_DIR = os.path.join(DATA_DIR, "run")
 GROUPS_DIR = os.path.join(HOME, "Documents", "aihub-groups")
 DSH_BIN = "/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh"
 CODEX_APP_BIN = "/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex"
+UPLOAD_DIR = ".aihub-uploads"  # 群里上传的图片/文件存到「群工作目录/这个子目录」，这样沙箱里的 agent 也读得到
+MAX_UPLOAD = 200 * 1024 * 1024
+MAX_ATTACHMENTS = 20
+INLINE_IMAGES = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
+                 ".gif": "image/gif", ".webp": "image/webp"}  # 只有这些会在页面里直接显示
 EXTRA_PATH = ["/opt/homebrew/bin", "/usr/local/bin", os.path.join(HOME, ".local", "bin")]
 
 SCHEMA = """
@@ -78,6 +85,10 @@ class DB:
         self.c.row_factory = sqlite3.Row
         self.c.execute("PRAGMA journal_mode=WAL")
         self.c.executescript(SCHEMA)
+        cols = [r["name"] for r in self.c.execute("PRAGMA table_info(gc_messages)")]
+        if "attachments" not in cols:  # 旧库升级：附件列表（JSON）
+            with self.c:
+                self.c.execute("ALTER TABLE gc_messages ADD COLUMN attachments TEXT")
 
     def q(self, sql, args=()):
         with self.lock:
@@ -206,15 +217,37 @@ def scan_dsh():
             "models": models, "free_model": False}
 
 
+def scan_agy():
+    """Google Antigravity 的命令行 agy（与桌面端共用登录和 ~/.gemini/config 下的 MCP、规则配置）。"""
+    binary = which("agy", os.path.join(HOME, ".local", "bin", "agy"))
+    if not binary:
+        return None
+    s = read_json(os.path.join(HOME, ".gemini", "antigravity-cli", "settings.json"))
+    default = (s.get("model") if isinstance(s, dict) else None) or None
+    models = []
+    try:  # `agy models` 每行：<模型 id>\t<显示名>；需要已登录，失败就留空（仍可用 @agy:模型id 指定）
+        r = subprocess.run([binary, "models"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                           stderr=subprocess.DEVNULL, timeout=20, env=child_env())
+        for line in r.stdout.decode("utf-8", "replace").splitlines():
+            mid, _, label = line.partition("\t")
+            if label.strip() and re.match(r"^[A-Za-z0-9][A-Za-z0-9._/-]*$", mid.strip()):
+                models.append({"id": mid.strip(), "name": label.strip()})
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return {"id": "agy", "label": "Antigravity", "bin": binary, "default": default,
+            "models": models, "free_model": True}
+
+
 ALIASES = {"gpt": "codex", "chatgpt": "codex", "openai": "codex",
-           "deepseek": "dsh", "ds": "dsh", "cc": "claude"}
+           "deepseek": "dsh", "ds": "dsh", "cc": "claude",
+           "antigravity": "agy", "gemini": "agy", "google": "agy"}
 _agents = {}
 _agents_lock = threading.Lock()
 
 
 def scan_agents():
     found = {}
-    for fn in (scan_claude, scan_codex, scan_dsh):
+    for fn in (scan_claude, scan_codex, scan_dsh, scan_agy):
         try:
             a = fn()
         except Exception as e:  # 单个扫描失败不影响其他
@@ -276,10 +309,23 @@ def push_member(member_id):
         broadcast({"type": "member", "group_id": m["group_id"], "member": member_view(m)})
 
 
-def post_message(group_id, sender, kind, body, reply_to=None):
-    mid = db.x("INSERT INTO gc_messages(group_id, sender, kind, body, reply_to, created_at) VALUES(?,?,?,?,?,?)",
-               (group_id, sender, kind, body, reply_to, now()))
-    msg = db.one("SELECT * FROM gc_messages WHERE id = ?", (mid,))
+def msg_view(m):
+    """把库里的 attachments（JSON 文本）还原成列表。"""
+    if m is not None:
+        try:
+            atts = json.loads(m.get("attachments") or "[]")
+        except ValueError:
+            atts = []
+        m["attachments"] = atts if isinstance(atts, list) else []
+    return m
+
+
+def post_message(group_id, sender, kind, body, reply_to=None, attachments=None):
+    mid = db.x("INSERT INTO gc_messages(group_id, sender, kind, body, reply_to, created_at, attachments) "
+               "VALUES(?,?,?,?,?,?,?)",
+               (group_id, sender, kind, body, reply_to, now(),
+                json.dumps(attachments, ensure_ascii=False) if attachments else None))
+    msg = msg_view(db.one("SELECT * FROM gc_messages WHERE id = ?", (mid,)))
     broadcast({"type": "message", "group_id": group_id, "message": msg})
     return msg
 
@@ -348,7 +394,27 @@ def build_command(agent, member, group, st):
         if sid:
             cmd += ["--session-id", sid]
         return cmd + ["-"]
+    if kind == "agy":
+        # 提示词以一行 NDJSON 从 stdin 传入（见 agy_input）。无界面模式下没人能点审批：
+        # 标准权限 = 自动接受工作目录内的改动 + 命令在终端沙箱里直接跑 + 放行 aihub 的 MCP 工具；
+        # 完全权限 = 全部放行。
+        cmd = [agent["bin"], "--input-format", "stream-json", "--output-format", "stream-json"]
+        if full:
+            cmd += ["--dangerously-skip-permissions"]
+        else:
+            cmd += ["--mode", "accept-edits", "--sandbox",
+                    "--settings", json.dumps({"toolPermission": "proceed-in-sandbox",
+                                              "permissions": {"allow": ["mcp(aihub/*)"]}})]
+        if model:
+            cmd += ["--model", model]
+        if sid:
+            cmd += ["--conversation", sid]
+        return cmd
     raise RuntimeError("不支持的 agent 类型：%s" % kind)
+
+
+def agy_input(prompt):
+    return json.dumps({"event": "user", "message": {"content": prompt}}, ensure_ascii=False) + "\n"
 
 
 SOUND_HOOK = os.path.join(BASE, "hooks", "ai-sound.sh")
@@ -356,8 +422,8 @@ SOUND_HOOK = os.path.join(BASE, "hooks", "ai-sound.sh")
 
 def play_sound(kind, agent_id):
     """状态音效。Claude Code / Codex 有自己的 hook；这里只补它们没有的事件：
-    DeepSeek Harness 没有 hook 机制（完成、出错都在这里响），Codex 没有出错事件。"""
-    wanted = {"dsh": ("done", "error"), "codex": ("error",)}.get(agent_id, ())
+    DeepSeek Harness 和 Antigravity 没有配 hook（完成、出错都在这里响），Codex 没有出错事件。"""
+    wanted = {"dsh": ("done", "error"), "agy": ("done", "error"), "codex": ("error",)}.get(agent_id, ())
     if kind not in wanted or not os.path.isfile(SOUND_HOOK):
         return
     try:
@@ -430,6 +496,39 @@ def handle_event(kind, ev, st, act):
                 st["error"] = (reason.get("error") or {}).get("message") or "执行出错"
             elif reason.get("kind") not in (None, "completed"):
                 st["error"] = "未正常结束：%s" % reason.get("kind")
+    elif kind == "agy":  # agy --output-format stream-json：init → step_update… → result
+        ev_name = ev.get("event")
+        if ev_name == "init":
+            st["session_id"] = ev.get("conversation_id")
+        elif ev_name == "step_update":
+            su = ev.get("step_update") or {}
+            step = su.get("step_type")
+            if step == "agent_response":
+                delta = su.get("text_delta") or ""
+                if delta:  # 文字是增量；按 step_index 攒成整段
+                    if st.get("agy_step") != su.get("step_index") or not st["texts"]:
+                        st["agy_step"] = su.get("step_index")
+                        st["texts"].append("")
+                    st["texts"][-1] += delta
+                    act(brief(st["texts"][-1]))
+                elif su.get("state") == "ACTIVE":
+                    act("思考中…")
+            elif step == "tool" and su.get("state") == "ACTIVE":
+                info = su.get("tool_info") or {}
+                params = info.get("parameters") or {}
+                arg = next((v for v in params.values() if isinstance(v, str) and v), "") if isinstance(params, dict) else ""
+                act("🔧 %s  %s" % (su.get("tool_name") or info.get("name"), brief(arg)))
+        elif ev_name == "result":
+            res = ev.get("result") or {}
+            st["session_id"] = st["session_id"] or res.get("conversation_id") or None
+            st["final"] = res.get("response") or ""
+            denied = "、".join(d.get("display_name") or d.get("action") or "?"
+                              for d in res.get("denied_actions") or [] if isinstance(d, dict))
+            if res.get("status") != "SUCCESS":
+                st["error"] = res.get("error") or "未正常结束：%s" % res.get("status")
+            elif denied and not st["final"].strip():
+                st["error"] = ("需要「%s」权限的操作在无界面模式下没人能批准，被自动拒绝，这一轮提前结束了。"
+                               "可以把群权限改为「完全」后重试。" % denied)
 
 
 class Worker(threading.Thread):
@@ -527,7 +626,8 @@ class Worker(threading.Thread):
                     rc = 0
             else:
                 try:
-                    self.proc.stdin.write(prompt.encode("utf-8"))
+                    data = agy_input(prompt) if agent["id"] == "agy" else prompt
+                    self.proc.stdin.write(data.encode("utf-8"))
                     self.proc.stdin.close()
                 except OSError:
                     pass
@@ -690,6 +790,66 @@ def parse_mentions(group_id, body):
     return "".join(out), targets, notes
 
 
+def uploads_dir(group):
+    return os.path.join(group["cwd"], UPLOAD_DIR)
+
+
+def fmt_size(n):
+    for unit in ("B", "KB", "MB"):
+        if n < 1024 or unit == "MB":
+            return ("%d %s" if unit == "B" else "%.1f %s") % (n, unit)
+        n /= 1024.0
+
+
+def attachment_info(group, stored):
+    """按存盘文件名取附件信息；文件名不合法或文件不存在返回 None。"""
+    if (not isinstance(stored, str) or not stored or stored.startswith(".")
+            or stored != os.path.basename(stored) or "\\" in stored):
+        return None
+    path = os.path.join(uploads_dir(group), stored)
+    if not os.path.isfile(path):
+        return None
+    parts = stored.split("-", 3)  # 日期-时间-随机-原文件名
+    name = parts[3] if len(parts) == 4 else stored
+    ext = os.path.splitext(name)[1].lower()
+    return {"file": stored, "name": name, "size": os.path.getsize(path), "image": ext in INLINE_IMAGES,
+            "mime": INLINE_IMAGES.get(ext) or mimetypes.guess_type(name)[0] or "application/octet-stream"}
+
+
+def save_upload(group, name, stream, length):
+    """把上传的内容流式写进群工作目录下的 UPLOAD_DIR，返回附件信息。"""
+    name = os.path.basename((name or "").replace("\\", "/"))
+    name = re.sub(r"[\x00-\x1f\x7f/\\:]+", "_", name).strip().lstrip(".")[-120:] or "file"
+    d = uploads_dir(group)
+    os.makedirs(d, exist_ok=True)
+    ignore = os.path.join(d, ".gitignore")
+    if not os.path.exists(ignore):  # 工作目录是 git 仓库时不让上传的文件混进提交
+        with open(ignore, "w", encoding="utf-8") as f:
+            f.write("*\n")
+    stored = "%s-%s-%s" % (datetime.now().strftime("%Y%m%d-%H%M%S"), uuid.uuid4().hex[:4], name)
+    tmp, left = os.path.join(d, "." + stored + ".part"), length
+    try:
+        with open(tmp, "wb") as f:
+            while left > 0:
+                chunk = stream.read(min(left, 1 << 20))
+                if not chunk:
+                    break
+                f.write(chunk)
+                left -= len(chunk)
+        if left:
+            raise ValueError("上传中断，文件不完整")
+        os.replace(tmp, os.path.join(d, stored))
+    finally:
+        if os.path.exists(tmp):
+            os.remove(tmp)
+    return attachment_info(group, stored)
+
+
+def attachment_lines(group, atts):
+    return "\n".join("- %s（%s，%s）：%s" % (a["name"], a["mime"], fmt_size(a["size"]),
+                                           os.path.join(uploads_dir(group), a["file"])) for a in atts)
+
+
 def quote_lines(text, limit=20000):
     if len(text) > limit:
         text = text[:limit] + "\n…（过长，已截断）"
@@ -713,27 +873,41 @@ def build_prompt(group, member, msg, quoted, all_members):
             parts.append("（%s 在回复你之前的消息 #%d：「%s」）"
                          % (msg["sender"], quoted["id"], excerpt[:200] + ("…" if len(excerpt) > 200 else "")))
         else:
-            parts.append("[%s 引用了 %s 的消息 #%d]\n%s"
-                         % (msg["sender"], quoted["sender"], quoted["id"], quote_lines(quoted["body"])))
-    parts.append("[群消息 #%d · 来自 %s · 你是 %s]\n%s" % (msg["id"], msg["sender"], member["name"], msg["body"]))
+            text = "[%s 引用了 %s 的消息 #%d]\n%s" % (msg["sender"], quoted["sender"], quoted["id"],
+                                                 quote_lines(quoted["body"]))
+            if quoted.get("attachments"):
+                text += "\n被引用消息的附件（本机路径）：\n" + attachment_lines(group, quoted["attachments"])
+            parts.append(text)
+    text = "[群消息 #%d · 来自 %s · 你是 %s]\n%s" % (msg["id"], msg["sender"], member["name"], msg["body"])
+    if msg.get("attachments"):
+        text = text.rstrip("\n") + ("\n\n这条消息带了 %d 个附件，已保存在本机，请按路径直接读取（图片就用看图/读文件工具打开）：\n%s"
+                                    % (len(msg["attachments"]), attachment_lines(group, msg["attachments"])))
+    parts.append(text)
     return "\n\n".join(parts)
 
 
-def send_user_message(group_id, body, reply_to):
+def send_user_message(group_id, body, reply_to, attachments=None):
     group = db.one("SELECT * FROM gc_groups WHERE id = ?", (group_id,))
     if not group:
         raise ValueError("群不存在")
     body = (body or "").strip()
-    if not body:
+    if not isinstance(attachments, list):
+        attachments = []
+    if len(attachments) > MAX_ATTACHMENTS:
+        raise ValueError("一条消息最多带 %d 个附件" % MAX_ATTACHMENTS)
+    atts = [attachment_info(group, a) for a in attachments]
+    if not all(atts):
+        raise ValueError("有附件已不存在，请重新上传")
+    if not body and not atts:
         raise ValueError("消息不能为空")
-    quoted = db.one("SELECT * FROM gc_messages WHERE id = ? AND group_id = ?", (reply_to, group_id)) if reply_to else None
+    quoted = msg_view(db.one("SELECT * FROM gc_messages WHERE id = ? AND group_id = ?", (reply_to, group_id))) if reply_to else None
     body, targets, notes = parse_mentions(group_id, body)
     if quoted and quoted["kind"] == "agent" and not targets:
         # 回复某个 agent 的消息且没有 @别人 = 在它的同一个会话里继续；@了别人则只转给被 @ 的
         author = db.one("SELECT * FROM gc_members WHERE group_id = ? AND name = ?", (group_id, quoted["sender"]))
         if author:
             targets.append(author)
-    msg = post_message(group_id, "user", "user", body, quoted["id"] if quoted else None)
+    msg = post_message(group_id, "user", "user", body, quoted["id"] if quoted else None, atts)
     if not targets and not notes:
         notes.append("这条消息没有 @任何人，也不是回复某个 agent，所以只留在群里、没有转发")
     for n in notes:
@@ -765,7 +939,7 @@ def group_detail(gid):
     if not group:
         raise ValueError("群不存在")
     members = [member_view(m) for m in db.q("SELECT * FROM gc_members WHERE group_id = ? ORDER BY id", (gid,))]
-    messages = db.q("SELECT * FROM gc_messages WHERE group_id = ? ORDER BY id", (gid,))
+    messages = [msg_view(m) for m in db.q("SELECT * FROM gc_messages WHERE group_id = ? ORDER BY id", (gid,))]
     return {"group": group, "members": members, "messages": messages}
 
 
@@ -796,6 +970,56 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
+    def serve_file(self, gid, stored):
+        group = db.one("SELECT * FROM gc_groups WHERE id = ?", (gid,))
+        info = group and attachment_info(group, stored)
+        if not info:
+            return self.send_json({"error": "not found"}, 404)
+        self.send_response(200)
+        if info["image"]:
+            self.send_header("Content-Type", info["mime"])
+        else:  # 其余类型一律当下载处理，不让浏览器在本页面的源下渲染上传的 HTML/SVG
+            self.send_header("Content-Type", "application/octet-stream")
+            self.send_header("Content-Disposition", "attachment; filename*=UTF-8''%s" % quote(info["name"]))
+        self.send_header("Content-Length", str(info["size"]))
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Cache-Control", "private, max-age=86400")
+        self.end_headers()
+        with open(os.path.join(uploads_dir(group), stored), "rb") as f:
+            left = info["size"]  # 只发 Content-Length 声明的字节数
+            while left > 0:
+                chunk = f.read(min(left, 1 << 20))
+                if not chunk:
+                    break
+                self.wfile.write(chunk)
+                left -= len(chunk)
+        if left:
+            self.close_connection = True
+
+    def handle_upload(self, gid):
+        """POST /api/groups/<id>/upload?name=文件名，请求体就是文件内容。"""
+        self.close_connection = True  # 出错时请求体可能没读完，这条连接不再复用
+        try:
+            n = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            n = 0
+        group = db.one("SELECT * FROM gc_groups WHERE id = ?", (gid,))
+        if not group:
+            return self.send_json({"error": "群不存在"}, 404)
+        if n <= 0:
+            return self.send_json({"error": "文件是空的"}, 400)
+        if n > MAX_UPLOAD:
+            return self.send_json({"error": "文件太大（上限 %s）" % fmt_size(MAX_UPLOAD)}, 413)
+        name = (parse_qs(self.path.partition("?")[2]).get("name") or [""])[0]
+        try:
+            info = save_upload(group, name, self.rfile, n)
+        except ValueError as e:
+            return self.send_json({"error": str(e)}, 400)
+        except OSError as e:
+            return self.send_json({"error": "保存失败：%s" % e}, 500)
+        self.close_connection = False
+        self.send_json(info)
+
     def do_GET(self):
         if not self.allowed(False):
             return self.send_json({"error": "forbidden"}, 403)
@@ -818,8 +1042,11 @@ class Handler(BaseHTTPRequestHandler):
                 self.serve_events()
             else:
                 m = re.match(r"^/api/groups/(\d+)$", path)
+                f = re.match(r"^/api/groups/(\d+)/files/([^/]+)$", path)
                 if m:
                     self.send_json(group_detail(int(m.group(1))))
+                elif f:
+                    self.serve_file(int(f.group(1)), unquote(f.group(2)))
                 else:
                     self.send_json({"error": "not found"}, 404)
         except ValueError as e:
@@ -829,6 +1056,9 @@ class Handler(BaseHTTPRequestHandler):
         if not self.allowed(True):
             return self.send_json({"error": "forbidden"}, 403)
         path = self.path.split("?", 1)[0]
+        m = re.match(r"^/api/groups/(\d+)/upload$", path)
+        if m:
+            return self.handle_upload(int(m.group(1)))
         try:
             n = int(self.headers.get("Content-Length") or 0)
             body = json.loads(self.rfile.read(n).decode("utf-8") or "{}") if n else {}
@@ -840,7 +1070,8 @@ class Handler(BaseHTTPRequestHandler):
             if m:
                 gid, action = int(m.group(1)), m.group(2)
                 if action == "messages":
-                    return self.send_json(send_user_message(gid, body.get("body"), body.get("reply_to")))
+                    return self.send_json(send_user_message(gid, body.get("body"), body.get("reply_to"),
+                                                                 body.get("attachments")))
                 if action == "update":
                     if body.get("perm") in ("standard", "full"):
                         db.x("UPDATE gc_groups SET perm = ? WHERE id = ?", (body["perm"], gid))
