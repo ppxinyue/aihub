@@ -5,3 +5,5 @@ run/
 __pycache__/
 # 手工备份
 *.bak*
+hooks/sound.log
+hooks/mute

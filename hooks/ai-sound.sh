@@ -2,7 +2,7 @@
 # AI 状态音效：ai-sound.sh <done|waiting|error> [agent]
 # 被 Claude Code / Codex / aihub 群聊 的 hook 调用。立即返回，不阻塞调用方。
 # 换音效：改下面三个路径（任何 afplay 能播的文件都行）。
-# 临时静音：export AI_SOUND=off，或 touch ~/.aihub/hooks/mute
+# 临时静音：export AI_SOUND=off，或 touch ~/home/aihub/hooks/mute
 SOUND_DONE="/System/Library/Sounds/Glass.aiff"
 SOUND_WAITING="/System/Library/Sounds/Ping.aiff"
 SOUND_ERROR="/System/Library/Sounds/Basso.aiff"

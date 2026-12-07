@@ -350,7 +350,7 @@ def build_command(agent, member, group, st):
     raise RuntimeError("不支持的 agent 类型：%s" % kind)
 
 
-SOUND_HOOK = os.path.join(HOME, ".aihub", "hooks", "ai-sound.sh")
+SOUND_HOOK = os.path.join(BASE, "hooks", "ai-sound.sh")
 
 
 def play_sound(kind, agent_id):
