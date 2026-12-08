@@ -4,6 +4,7 @@ import os
 import queue
 import re
 import socket
+import socketserver
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, quote, unquote
@@ -238,6 +239,13 @@ class Server(ThreadingHTTPServer):
         except BaseException:
             super().server_close()
             raise
+
+    def server_bind(self):
+        # Skip HTTPServer's socket.getfqdn(host), which can block on macOS reverse DNS.
+        socketserver.TCPServer.server_bind(self)
+        host, port = self.server_address[:2]
+        self.server_name = host
+        self.server_port = port
 
     def process_request(self, request, address):
         with self._requests_lock:

@@ -6,6 +6,7 @@ import threading
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from unittest import mock
 from urllib.parse import quote
 
 from aihub_runtime.chat_service import ChatService
@@ -166,3 +167,12 @@ class ChatTests(unittest.TestCase):
         self.assertEqual(history["items"][0]["attachments"][0]["name"], "图.svg")
         self.assertEqual(request("POST", base + "/delete", b"{}", {"X-AIHub": "1"})[0], 200)
         self.assertEqual(request("GET", base)[0], 400)
+
+    def test_server_bind_skips_reverse_dns(self):
+        with mock.patch("socket.getfqdn", side_effect=AssertionError("reverse DNS should not run")):
+            server = Server(("127.0.0.1", 0), self.service)
+            try:
+                self.assertEqual(server.server_name, "127.0.0.1")
+                self.assertEqual(server.server_port, server.server_address[1])
+            finally:
+                server.server_close()
