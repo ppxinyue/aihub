@@ -1571,7 +1571,7 @@ body.compact .bubble { padding-top: 8px; padding-bottom: 8px; }
 
 <script>
 const $ = id => document.getElementById(id);
-const S = { agents: [], groups: [], gid: null, group: null, members: [], messages: [], replyTo: null, opts: [], optIdx: 0, atts: [], gmeta: {} };
+const S = { agents: [], groups: [], gid: null, group: null, members: [], messages: [], replyTo: null, autoAt: '', opts: [], optIdx: 0, atts: [], gmeta: {} };
 let readMap = {};
 try { readMap = JSON.parse(localStorage.getItem('aihub.read') || '{}') || {}; } catch (_) { readMap = {}; }
 const saveRead = () => { try { localStorage.setItem('aihub.read', JSON.stringify(readMap)); } catch (_) {} };
@@ -1947,7 +1947,7 @@ function renderMembers() {
   $('members').innerHTML = S.members.length
     ? S.members.map(m => `<div class="mem ${brandOf(m.agent, m.model) || m.agent} ${m.state === 'running' ? 'is-run' : ''}" data-mid="${m.id}" data-agent="${m.agent}">
       <div class="l1">${modelIco(m.agent, 'md', m.model)}<div class="m-info"><div class="m-name-row"><span>${esc(m.name)}</span>${m.state === 'running' ? '<span class="pill run">工作中</span>' : m.state === 'queued' ? '<span class="pill">排队</span>' : ''}</div><small title="${esc(modelName(m))}">${esc(modelName(m))}</small></div></div>
-      <div class="ops"><button data-at="${esc(m.name)}">@ 提及</button>${m.session_id ? `<button data-copy="${esc(resumeCmd(m))}">复制会话</button>` : ''}${m.state !== 'idle' ? `<button class="stop-btn" data-stop="${m.id}">停止</button>` : ''}</div></div>`).join('')
+      <div class="ops"><button data-at="${esc(m.name)}">@ 提及</button><button data-rename="${m.id}">改名</button>${m.session_id ? `<button data-copy="${esc(resumeCmd(m))}">复制会话</button>` : ''}${m.state !== 'idle' ? `<button class="stop-btn" data-stop="${m.id}">停止</button>` : ''}</div></div>`).join('')
     : '<div class="members-empty">群内还没有成员<br>输入 @ 选择一位 agent 加入</div>';
   renderWorking();
 }
@@ -2115,6 +2115,25 @@ function onEvent(e) {
     }
   }
   if (e.group_id !== S.gid) return;
+  if (e.type === 'member_renamed') {
+    S.messages.forEach(x => { if (x.sender === e.old && x.kind !== 'user' && x.kind !== 'system') x.sender = e.member.name; });
+    const i = S.members.findIndex(x => x.id === e.member.id);
+    if (i >= 0) S.members[i] = e.member;
+    if (S.autoAt) {
+      const oldRe = new RegExp('(^|\\s)@' + e.old.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '(?=\\s|$)', 'gi');
+      const nextAuto = S.autoAt.replace(oldRe, '$1@' + e.member.name);
+      if (nextAuto !== S.autoAt) {
+        const t = $('input');
+        if (t.value.startsWith(S.autoAt)) t.value = nextAuto + t.value.slice(S.autoAt.length);
+        else if (t.value.trim() === S.autoAt.trim()) t.value = nextAuto;
+        S.autoAt = nextAuto;
+        autosize();
+      }
+    }
+    if (S.replyTo) setReply(S.replyTo, { autoAt: false });
+    renderMembers(); renderMessages();
+    return;
+  }
   if (e.type === 'member') {
     const i = S.members.findIndex(m => m.id === e.member.id);
     if (i >= 0) S.members[i] = e.member; else S.members.push(e.member);
@@ -2135,11 +2154,62 @@ function connect() {
   es.onerror = () => { es.close(); setTimeout(() => { connect(); loadTodos(); Object.values(S.gmeta).forEach(m => { m.hydrated = false; }); loadState().catch(() => {}); if (S.gid) openGroup(S.gid).catch(() => {}); }, 2000); };
 }
 
-function setReply(id) {
+function replyTargets(m) {
+  if (!m) return [];
+  const memMap = new Map(S.members.map(x => [x.name.toLowerCase(), x.name]));
+  const seen = new Set();
+  let cur = m;
+  while (cur && !seen.has(cur.id)) {
+    seen.add(cur.id);
+    if (cur.kind === 'agent') {
+      const hit = memMap.get((cur.sender || '').toLowerCase());
+      if (hit) return [hit];
+    } else if (cur.kind === 'user') {
+      const names = [], re = /(^|[^A-Za-z0-9_@.])@([A-Za-z0-9_\-]+)(?::([^\s，。、；;,]+))?/g;
+      let hit;
+      while ((hit = re.exec(cur.body || '')) !== null) {
+        if (hit[3]) continue;
+        const name = memMap.get(hit[2].toLowerCase());
+        if (name && !names.includes(name)) names.push(name);
+      }
+      if (names.length) return names;
+    }
+    cur = cur.reply_to ? S.messages.find(x => x.id === cur.reply_to) : null;
+  }
+  return [];
+}
+function stripAutoAt(val) {
+  if (!S.autoAt) return val;
+  if (val.startsWith(S.autoAt)) return val.slice(S.autoAt.length);
+  if (val.trim() === S.autoAt.trim()) return '';
+  return val;
+}
+function setReply(id, opts) {
+  const autoAt = !opts || opts.autoAt !== false;
   S.replyTo = id;
   const m = id && S.messages.find(x => x.id === id);
   $('reply').style.display = m ? 'flex' : 'none';
   if (m) $('replyText').textContent = `${m.kind === 'user' ? '我' : m.sender}　${preview(m).slice(0, 100)}`;
+  if (!autoAt) return;
+  const t = $('input');
+  if (!m) {
+    if (S.autoAt && t.value.trim() === S.autoAt.trim()) { t.value = ''; autosize(); }
+    S.autoAt = '';
+    return;
+  }
+  const rest = stripAutoAt(t.value);
+  const targets = replyTargets(m);
+  const hasMention = /(^|[^A-Za-z0-9_@.])@[A-Za-z0-9_\-]+/.test(rest);
+  if (targets.length && !hasMention) {
+    const prefix = targets.map(n => '@' + n).join(' ') + ' ';
+    t.value = prefix + rest;
+    S.autoAt = prefix;
+  } else {
+    t.value = rest;
+    S.autoAt = '';
+  }
+  t.selectionStart = t.selectionEnd = t.value.length;
+  hidePop(); autosize();
 }
 let attSeq = 0;
 function renderAtts() {
@@ -2177,7 +2247,7 @@ async function send() {
   const reply = S.replyTo; setReply(null);
   S.atts = []; renderAtts();
   try { await api(`/api/groups/${S.gid}/messages`, { body, reply_to: reply, attachments: atts.map(a => a.file) }); }
-  catch (err) { toast('发送失败：' + err.message); $('input').value = body; setReply(reply); S.atts = atts.concat(S.atts); renderAtts(); syncSendBtn(); }
+  catch (err) { toast('发送失败：' + err.message); $('input').value = body; setReply(reply, { autoAt: false }); S.atts = atts.concat(S.atts); renderAtts(); syncSendBtn(); }
 }
 function autosize() { const t = $('input'); t.style.height = 'auto'; t.style.height = Math.min(t.scrollHeight, 200) + 'px'; syncSendBtn(); }
 
@@ -2629,7 +2699,7 @@ function applyMsgFold() {
 document.body.addEventListener('click', async e => {
   const unfold = e.target.closest('[data-unfold]');
   if (unfold) { const msg = unfold.closest('.msg'); msg.dataset.unfolded = '1'; applyMsgFold(); return; }
-  const el = e.target.closest('[data-reply],[data-copymsg],[data-copy],[data-copycode],[data-at],[data-stop],[data-jump],[data-new],[data-theme-set],[data-rmatt],[data-pick]');
+  const el = e.target.closest('[data-reply],[data-copymsg],[data-copy],[data-copycode],[data-at],[data-rename],[data-stop],[data-jump],[data-new],[data-theme-set],[data-rmatt],[data-pick]');
   if (!el) return;
   const d = el.dataset;
   if (d.rmatt) { S.atts = S.atts.filter(a => a.key !== +d.rmatt); renderAtts(); }
@@ -2639,6 +2709,12 @@ document.body.addEventListener('click', async e => {
   else if (d.copy) { await navigator.clipboard.writeText(d.copy); if (el.tagName === 'BUTTON' && !el.classList.contains('file-ref')) flashCopied(el); if (FX.isActive()) FX.burstEl(el, { color: 'codex', count: 8, speed: 2.0, size: 1.6 }); toast('已复制'); }
   else if (d.pick) { if (FX.isActive()) FX.burstEl(el, { agent: d.pick, count: 12, speed: 2.5, size: 1.7 }); pickAgent(d.pick); }
   else if (d.at) insertAt(d.at);
+  else if (d.rename) {
+    const mem = S.members.find(x => x.id === +d.rename); if (!mem) return;
+    const nn = prompt('新名字（字母、数字、_、-，之后用 @新名字 提及）', mem.name);
+    if (nn === null || !nn.trim() || nn.trim().toLowerCase() === mem.name) return;
+    try { await api(`/api/members/${mem.id}/rename`, { name: nn }); toast('已改名'); } catch (err) { toast(err.message); }
+  }
   else if (d.stop) await api(`/api/members/${d.stop}/stop`, {});
   else if (d.new) newGroup();
   else if (d.themeSet) setTheme(d.themeSet, el);

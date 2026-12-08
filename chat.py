@@ -812,6 +812,34 @@ def create_member(group_id, agent_id, model):
     return db.one("SELECT * FROM gc_members WHERE id = ?", (mid,))
 
 
+NAME_RE = re.compile(r"^[A-Za-z0-9_\-]{1,32}$")
+
+
+def rename_member(member_id, new_name):
+    """改群成员的名字。名字要能被 @ 提及（字母、数字、_、-），群内不能重名；
+    成员工作中不能改（否则它这一轮的回复会落在旧名字下）。历史消息的发送者一并改掉。"""
+    m = db.one("SELECT * FROM gc_members WHERE id = ?", (member_id,))
+    if not m:
+        raise ValueError("成员不存在")
+    new = str(new_name or "").strip().lstrip("@").lower()
+    if not NAME_RE.match(new):
+        raise ValueError("名字只能用字母、数字、下划线和短横线，1～32 个字符")
+    old = m["name"]
+    if new == old:
+        return member_view(m)
+    if (_status.get(member_id) or {}).get("state", "idle") != "idle":
+        raise ValueError("%s 正在工作，等它空闲了再改名" % old)
+    if db.one("SELECT id FROM gc_members WHERE group_id = ? AND name = ?", (m["group_id"], new)):
+        raise ValueError("群里已经有叫 %s 的成员了" % new)
+    db.x("UPDATE gc_members SET name = ? WHERE id = ?", (new, member_id))
+    db.x("UPDATE gc_messages SET sender = ? WHERE group_id = ? AND sender = ? AND kind NOT IN ('user', 'system')",
+         (new, m["group_id"], old))
+    post_message(m["group_id"], "system", "system", "%s 已改名为 %s" % (old, new))
+    mem = db.one("SELECT * FROM gc_members WHERE id = ?", (member_id,))
+    broadcast({"type": "member_renamed", "group_id": m["group_id"], "old": old, "member": member_view(mem)})
+    return member_view(mem)
+
+
 def parse_mentions(group_id, body):
     """@已有成员名 → 该成员的会话；@agent类型[ 模型] → 新建一个成员（新会话）。
     返回（把 @ 改写成成员名后的正文, 目标成员列表, 提示列表）。"""
@@ -945,6 +973,33 @@ def build_prompt(group, member, msg, quoted, all_members):
     return "\n\n".join(parts)
 
 
+def reply_fallback_targets(group_id, quoted):
+    """回复消息且正文里没写 @ 时，沿引用链找出对应的已有群成员（旧模型）。"""
+    if not quoted:
+        return []
+    members = {m["name"].lower(): m for m in db.q("SELECT * FROM gc_members WHERE group_id = ?", (group_id,))}
+    seen, cur = set(), quoted
+    while cur and cur["id"] not in seen:
+        seen.add(cur["id"])
+        if cur["kind"] == "agent":
+            mem = members.get((cur["sender"] or "").lower())
+            if mem:
+                return [mem]
+        elif cur["kind"] == "user":
+            found = []
+            for m in MENTION_RE.finditer(cur["body"] or ""):
+                if m.group(2):  # @agent:model 是新建写法，不是旧模型
+                    continue
+                mem = members.get(m.group(1).lower())
+                if mem and all(t["id"] != mem["id"] for t in found):
+                    found.append(mem)
+            if found:
+                return found
+        rid = cur.get("reply_to")
+        cur = msg_view(db.one("SELECT * FROM gc_messages WHERE id = ? AND group_id = ?", (rid, group_id))) if rid else None
+    return []
+
+
 def send_user_message(group_id, body, reply_to, attachments=None):
     group = db.one("SELECT * FROM gc_groups WHERE id = ?", (group_id,))
     if not group:
@@ -961,11 +1016,9 @@ def send_user_message(group_id, body, reply_to, attachments=None):
         raise ValueError("消息不能为空")
     quoted = msg_view(db.one("SELECT * FROM gc_messages WHERE id = ? AND group_id = ?", (reply_to, group_id))) if reply_to else None
     body, targets, notes = parse_mentions(group_id, body)
-    if quoted and quoted["kind"] == "agent" and not targets:
-        # 回复某个 agent 的消息且没有 @别人 = 在它的同一个会话里继续；@了别人则只转给被 @ 的
-        author = db.one("SELECT * FROM gc_members WHERE group_id = ? AND name = ?", (group_id, quoted["sender"]))
-        if author:
-            targets.append(author)
+    if quoted and not targets:
+        # 回复消息且没有 @别人 = 沿用原消息对应的已有成员（旧模型）；@了别人则只转给被 @ 的
+        targets = reply_fallback_targets(group_id, quoted)
     msg = post_message(group_id, "user", "user", body, quoted["id"] if quoted else None, atts)
     if not targets and not notes:
         notes.append("这条消息没有 @任何人，也不是回复某个 agent，所以只留在群里、没有转发")
@@ -1494,6 +1547,9 @@ class Handler(BaseHTTPRequestHandler):
                     db.x("DELETE FROM %s WHERE %s = ?" % (table, col), (gid,))
                 broadcast({"type": "groups"})
                 return self.send_json({"ok": True})
+            m = re.match(r"^/api/members/(\d+)/rename$", path)
+            if m:
+                return self.send_json({"member": rename_member(int(m.group(1)), body.get("name"))})
             m = re.match(r"^/api/members/(\d+)/stop$", path)
             if m:
                 w = _workers.get(int(m.group(1)))
