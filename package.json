@@ -16,6 +16,7 @@
   },
   "files": [
     "LICENSE",
+    "README.zh-CN.md",
     "bin/",
     "aihub.py",
     "chat.py",

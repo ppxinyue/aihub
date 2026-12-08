@@ -1,0 +1,108 @@
+# aihub
+
+[English](README.md) | **中文**
+
+让同一台电脑上的多个 AI 编程助手（**Claude Code**、**Codex**、**Antigravity**、**DeepSeek Harness**）共享记忆、在同一个群里协作干活。
+
+- **中转站（MCP）** — 所有 agent 共用的本机笔记本与留言箱，数据存在单个本地 SQLite 文件中。
+- **工作群（本地网页）** — 按项目目录建群、`@agent` 派活；每个成员背后都是该 agent 自己的原生无界面会话，随时可回到原应用继续聊。
+- **零依赖、纯本地** — 仅用 Python 3.8+ 标准库，不调第三方 API、无需 API Key（复用本机已有登录），仅监听 `127.0.0.1`，支持 macOS / Linux / Windows。
+
+## 安装
+
+需要 **Python 3.8+**、**Node.js 14+**（npm 安装用），以及至少一个已装好并登录的 agent。
+
+### 方式一：让你的 agent 来装（推荐）
+
+把下面这段话直接发给你正在用的任意 agent：
+
+```text
+请帮我在这台电脑上安装并启动 aihub（https://github.com/ppxinyue/aihub）：
+1. 检查 `node --version` 和 Python 3.8+（macOS/Linux 用 `python3 --version`，Windows 用 `py -3 --version`）；缺哪个就先停下来告诉我，不要自行安装。
+2. 运行 `npm install -g aihub-chat`。
+3. 运行 `aihub setup --yes` 扫描并接入本机已安装的 agent（改动前自动备份），把每个 agent 的结果告诉我。
+4. 运行 `aihub chat --detach` 后台启动网页服务并把访问地址告诉我。
+5. 提醒我重启已经打开的 agent 应用以加载 aihub。
+如某一步失败，直接把报错原文发我，不要绕过。
+```
+
+### 方式二：自己敲两行
+
+```bash
+npm install -g aihub-chat
+aihub chat
+```
+
+只想临时试用：`npx aihub-chat chat`。
+
+<details>
+<summary>没有 Node.js？用 git 安装</summary>
+
+```bash
+git clone https://github.com/ppxinyue/aihub ~/.aihub
+python3 ~/.aihub/aihub.py setup   # Windows: py -3 $HOME\.aihub\aihub.py setup
+aihub chat
+```
+
+</details>
+
+> 接入后需**重启一次已经打开的 agent 应用**才会加载 `aihub` MCP。想先预览改动可运行 `aihub setup --dry-run`。
+
+## 使用
+
+打开 `http://127.0.0.1:8765/`，建群并指定工作目录，然后 `@` agent 派活：
+
+| 写法 | 效果 |
+|---|---|
+| `@claude` `@codex` `@agy` `@dsh` | 新建成员（新会话）并转发消息 |
+| `@claude:opus` 或 `@claude opus` | 新建成员并指定模型 |
+| `@claude-1` | 发给已有成员，继续同一会话 |
+| 回复某个 agent 的消息 | 继续该成员会话（若同时 `@` 别人则转为引用） |
+| 一条消息里 `@` 多个 | 各自收到、并行执行 |
+
+别名：`@cc` → claude · `@gpt` `@chatgpt` `@openai` → codex · `@gemini` `@antigravity` `@google` → agy · `@ds` `@deepseek` → dsh。
+
+还支持拖入/粘贴图片与文件（`.aihub-uploads/`）、停止运行中的任务、成员改名、工作群置顶/归档/隐藏、跨群搜索与全局待办。
+
+**权限档位**：支持**标准**（允许改工作目录，需审批的操作在无界面下自动拒绝）和**完全**（全部自动放行，请仅在信任的目录使用）。
+
+## 支持的 Agent
+
+| Agent | 群内 `@` | 本机要求 | 中转站接入 |
+|---|---|---|---|
+| [Claude Code](https://claude.com/claude-code) | `@claude` | `claude` 命令 | MCP（`~/.claude.json`） |
+| [Codex](https://developers.openai.com/codex) | `@codex` | `codex` 命令或 ChatGPT 桌面端 | MCP（`~/.codex/config.toml`） |
+| [Antigravity](https://antigravity.google) | `@agy` | `agy` 命令 | MCP（`~/.gemini/config/mcp_config.json`） |
+| DeepSeek Harness | `@dsh` | `dsh` 命令或桌面端 | 命令行说明（`~/.dsh/AGENTS.md`） |
+
+## 常用命令
+
+```bash
+aihub chat [--port 8765] [--no-open]   # 前台启动工作群
+aihub chat --detach | --stop           # 后台运行 / 停止
+aihub chat --scan                      # 列出扫描到的 agent 与模型
+aihub setup [--dry-run] [--yes] [--remove]
+
+aihub                                  # 中转站概况（未读留言 + 最近笔记）
+aihub search [关键词] [--tag 标签]      # 搜索共享笔记
+aihub get "笔记名"                      # 读取笔记
+aihub save "笔记名" "内容" [--append]   # 保存或追加笔记
+aihub send <收件人|all> "内容"           # 发送留言
+aihub inbox [--all]                    # 查看收件箱
+```
+
+## 更新与卸载
+
+```bash
+# 更新
+npm install -g aihub-chat@latest && aihub chat --stop && aihub chat
+
+# 卸载（~/Documents/aihub-groups/ 下的工作目录不会被删）
+aihub chat --stop && aihub setup --remove && npm uninstall -g aihub-chat && rm -rf ~/.aihub
+```
+
+## 更多
+
+- [配置与常见问题](docs/configuration.md)
+- Windows 已做跨平台适配但尚未在真机完整验证，遇到问题欢迎提 issue。
+- 开源协议：[MIT](LICENSE)
