@@ -1,0 +1,3 @@
+# 统一用 LF
+* text=auto eol=lf
+*.png binary

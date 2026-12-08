@@ -1,4 +1,4 @@
-#!/usr/bin/python3
+#!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """aihub — 本机不同 AI 之间的信息中转站。
 
@@ -377,9 +377,19 @@ def read_text(value):
 
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
+    for stream in (sys.stdout, sys.stderr):  # Windows 控制台的编码不一定能显示所有字符，别因此崩掉
+        try:
+            stream.reconfigure(errors="replace")
+        except (AttributeError, ValueError):
+            pass
     if argv[:1] == ["chat"]:  # 多 agent 工作群（本地网页），实现在 chat.py
-        chat = os.path.join(os.path.dirname(os.path.realpath(__file__)), "chat.py")
-        os.execv(sys.executable, [sys.executable, chat] + argv[1:])
+        sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+        import chat
+        return chat.main(argv[1:])
+    if argv[:1] == ["setup"]:  # 扫描本机 agent 并接入中转站、安装 aihub 命令，实现在 onboard.py
+        sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+        import onboard
+        return onboard.main(argv[1:])
     p = argparse.ArgumentParser(prog="aihub", description="本机不同 AI 之间的信息中转站（共享笔记 + 留言箱）")
     p.add_argument("--as", dest="agent", default=os.environ.get("AIHUB_AGENT") or "user",
                    help="你的身份名（默认取环境变量 AIHUB_AGENT，否则为 user）")
@@ -415,6 +425,7 @@ def main(argv=None):
     sub.add_parser("agents", help="列出连接过的 AI")
     sub.add_parser("mcp", help="以 MCP 服务器方式运行（stdio）")
     sub.add_parser("chat", help="打开多 agent 工作群（本地网页）；aihub chat --help 查看选项")
+    sub.add_parser("setup", help="扫描本机 agent 并接入中转站、安装 aihub 命令；aihub setup --help 查看选项")
 
     args = p.parse_args(argv)
     try:

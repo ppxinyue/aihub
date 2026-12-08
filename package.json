@@ -1,0 +1,43 @@
+{
+  "name": "aihub-chat",
+  "version": "1.0.0",
+  "description": "A local hub for the AI coding agents on your machine (Claude Code, Codex, Antigravity): shared notes + mailbox over MCP, and a group-chat web UI to hand out work with @mentions.",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/ppxinyue/aihub.git"
+  },
+  "homepage": "https://github.com/ppxinyue/aihub#readme",
+  "bugs": {
+    "url": "https://github.com/ppxinyue/aihub/issues"
+  },
+  "bin": {
+    "aihub": "bin/aihub.js"
+  },
+  "files": [
+    "LICENSE",
+    "bin/",
+    "aihub.py",
+    "chat.py",
+    "chat.html",
+    "onboard.py",
+    "hooks/ai-sound.sh",
+    "docs/"
+  ],
+  "engines": {
+    "node": ">=14"
+  },
+  "os": [
+    "darwin",
+    "win32",
+    "linux"
+  ],
+  "keywords": [
+    "ai",
+    "agent",
+    "mcp",
+    "claude-code",
+    "codex",
+    "multi-agent"
+  ]
+}

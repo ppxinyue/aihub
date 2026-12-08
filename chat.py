@@ -1,4 +1,4 @@
-#!/usr/bin/python3
+#!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """aihub chat — 多 agent 工作群。
 
@@ -27,6 +27,9 @@ from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, quote, unquote
 
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+import onboard  # noqa: E402  安装与接入（同目录）
+
 HOME = os.path.expanduser("~")
 BASE = os.path.dirname(os.path.realpath(__file__))
 DATA_DIR = os.path.join(BASE, "data")
@@ -40,7 +43,30 @@ MAX_UPLOAD = 200 * 1024 * 1024
 MAX_ATTACHMENTS = 20
 INLINE_IMAGES = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
                  ".gif": "image/gif", ".webp": "image/webp"}  # 只有这些会在页面里直接显示
-EXTRA_PATH = ["/opt/homebrew/bin", "/usr/local/bin", os.path.join(HOME, ".local", "bin")]
+WINDOWS = os.name == "nt"
+if WINDOWS:  # 各 agent 的命令行在 Windows 上常见的安装位置（npm 全局目录、原生安装器、aihub 自己的命令）
+    EXTRA_PATH = [os.path.join(HOME, ".local", "bin"),
+                  os.path.join(os.environ.get("APPDATA") or os.path.join(HOME, "AppData", "Roaming"), "npm"),
+                  os.path.join(os.environ.get("LOCALAPPDATA") or os.path.join(HOME, "AppData", "Local"), "aihub", "bin")]
+else:
+    EXTRA_PATH = ["/opt/homebrew/bin", "/usr/local/bin", os.path.join(HOME, ".local", "bin")]
+# 子进程单独成组，停止时能连同它启动的子进程一起结束
+if WINDOWS:
+    NEW_GROUP = {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP | getattr(subprocess, "CREATE_NO_WINDOW", 0)}
+else:
+    NEW_GROUP = {"start_new_session": True}
+
+
+def kill_tree(proc):
+    """结束一个子进程和它的所有后代。"""
+    try:
+        if WINDOWS:
+            subprocess.run(["taskkill", "/T", "/F", "/PID", str(proc.pid)], stdin=subprocess.DEVNULL,
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=15)
+        else:
+            os.killpg(proc.pid, signal.SIGTERM)
+    except (OSError, subprocess.SubprocessError):
+        pass
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS gc_groups (
@@ -48,7 +74,8 @@ CREATE TABLE IF NOT EXISTS gc_groups (
     name TEXT NOT NULL,
     cwd TEXT NOT NULL,
     perm TEXT NOT NULL DEFAULT 'standard',
-    created_at TEXT NOT NULL
+    created_at TEXT NOT NULL,
+    pinned_at TEXT
 );
 CREATE TABLE IF NOT EXISTS gc_members (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -70,6 +97,26 @@ CREATE TABLE IF NOT EXISTS gc_messages (
     created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS gc_messages_group ON gc_messages (group_id, id);
+CREATE TABLE IF NOT EXISTS gc_settings (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS gc_todo_log (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    todo_id INTEGER NOT NULL,
+    action TEXT NOT NULL,
+    text TEXT NOT NULL,
+    old_text TEXT,
+    created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS gc_todos (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    text TEXT NOT NULL,
+    done INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
 """
 
 
@@ -89,6 +136,14 @@ class DB:
         if "attachments" not in cols:  # 旧库升级：附件列表（JSON）
             with self.c:
                 self.c.execute("ALTER TABLE gc_messages ADD COLUMN attachments TEXT")
+        gcols = [r["name"] for r in self.c.execute("PRAGMA table_info(gc_groups)")]
+        if "pinned_at" not in gcols:  # 旧库升级：工作群置顶时间
+            with self.c:
+                self.c.execute("ALTER TABLE gc_groups ADD COLUMN pinned_at TEXT")
+        for col in ("archived_at", "hidden_at"):  # 旧库升级：归档 / 隐藏时间
+            if col not in gcols:
+                with self.c:
+                    self.c.execute("ALTER TABLE gc_groups ADD COLUMN %s TEXT" % col)
 
     def q(self, sql, args=()):
         with self.lock:
@@ -376,6 +431,8 @@ def build_command(agent, member, group, st):
     if kind == "claude":
         cmd = [agent["bin"], "-p", "--output-format", "stream-json", "--verbose",
                "--permission-mode", "bypassPermissions" if full else "acceptEdits"]
+        if not full:  # 标准权限下也放行中转站自己的工具（没人能点审批）
+            cmd += ["--allowedTools", "mcp__aihub"]
         if model:
             cmd += ["--model", model]
         if sid:
@@ -424,12 +481,17 @@ def play_sound(kind, agent_id):
     """状态音效。Claude Code / Codex 有自己的 hook；这里只补它们没有的事件：
     DeepSeek Harness 和 Antigravity 没有配 hook（完成、出错都在这里响），Codex 没有出错事件。"""
     wanted = {"dsh": ("done", "error"), "agy": ("done", "error"), "codex": ("error",)}.get(agent_id, ())
-    if kind not in wanted or not os.path.isfile(SOUND_HOOK):
+    if kind not in wanted or os.environ.get("AI_SOUND") == "off" or os.path.exists(os.path.join(BASE, "hooks", "mute")):
         return
     try:
-        subprocess.Popen([SOUND_HOOK, kind, agent_id], stdin=subprocess.DEVNULL,
-                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
-    except OSError:
+        if WINDOWS:  # 用系统提示音
+            import winsound
+            winsound.PlaySound("SystemHand" if kind == "error" else "SystemAsterisk",
+                               winsound.SND_ALIAS | winsound.SND_ASYNC | winsound.SND_NODEFAULT)
+        elif sys.platform == "darwin" and os.path.isfile(SOUND_HOOK):
+            subprocess.Popen(["/bin/bash", SOUND_HOOK, kind, agent_id], stdin=subprocess.DEVNULL,
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+    except Exception:
         pass
 
 
@@ -561,10 +623,7 @@ class Worker(threading.Thread):
                 break
         p = self.proc
         if p and p.poll() is None:
-            try:
-                os.killpg(p.pid, signal.SIGTERM)
-            except OSError:
-                pass
+            kill_tree(p)
 
     def run(self):
         while True:
@@ -597,7 +656,7 @@ class Worker(threading.Thread):
 
         with tempfile.TemporaryFile() as errf:
             self.proc = subprocess.Popen(cmd, cwd=group["cwd"], env=child_env(), stdin=subprocess.PIPE,
-                                         stdout=subprocess.PIPE, stderr=errf, start_new_session=True)
+                                         stdout=subprocess.PIPE, stderr=errf, **NEW_GROUP)
             def save_session():
                 if st["session_id"] and not member["session_id"]:
                     member["session_id"] = st["session_id"]
@@ -620,7 +679,7 @@ class Worker(threading.Thread):
                 try:
                     rc = self.proc.wait(timeout=15)
                 except subprocess.TimeoutExpired:
-                    os.killpg(self.proc.pid, signal.SIGTERM)
+                    kill_tree(self.proc)
                     rc = self.proc.wait()
                 if st.get("done") and not st["error"]:
                     rc = 0
@@ -934,6 +993,124 @@ def create_group(name, cwd, perm):
     return db.one("SELECT * FROM gc_groups WHERE id = ?", (gid,))
 
 
+# ───────────────────────── 待办事项（侧栏，全局一份）─────────────────────────
+MAX_TODO_LEN = 2000
+
+
+def list_todos():
+    return db.q("SELECT * FROM gc_todos ORDER BY done, id")
+
+
+def log_todo(todo_id, action, text, old_text=None, stamp=None):
+    """待办历史：add 新建 / edit 修改 / done 完成 / undone 取消完成 / delete 删除。"""
+    db.x("INSERT INTO gc_todo_log(todo_id, action, text, old_text, created_at) VALUES(?,?,?,?,?)",
+         (todo_id, action, text, old_text, stamp or now()))
+
+
+def backfill_todo_log():
+    """给历史功能上线前就存在的待办补上「新建 / 完成」记录（时间取自待办本身）。"""
+    for t in db.q("SELECT * FROM gc_todos WHERE id NOT IN (SELECT todo_id FROM gc_todo_log) ORDER BY id"):
+        log_todo(t["id"], "add", t["text"], stamp=t["created_at"])
+        if t["done"]:
+            log_todo(t["id"], "done", t["text"], stamp=t["updated_at"])
+
+
+def todo_history(params):
+    def one(k, d=""):
+        return (params.get(k) or [d])[0].strip()
+    where, args = [], []
+    for term in one("q").split():
+        like = "%" + term.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+        where.append("(text LIKE ? ESCAPE '\\' OR IFNULL(old_text, '') LIKE ? ESCAPE '\\')")
+        args += [like, like]
+    if one("action") in ("add", "edit", "done", "undone", "delete"):
+        where.append("action = ?")
+        args.append(one("action"))
+    if one("since"):
+        where.append("created_at >= ?")
+        args.append(one("since"))
+    if one("until"):
+        where.append("created_at <= ?")
+        args.append(one("until") + " 23:59:59")
+    cond = (" WHERE " + " AND ".join(where)) if where else ""
+    try:
+        limit, offset = max(1, min(200, int(one("limit", "60")))), max(0, int(one("offset", "0")))
+    except ValueError:
+        limit, offset = 60, 0
+    total = db.one("SELECT COUNT(*) AS n FROM gc_todo_log" + cond, args)["n"]
+    items = db.q("SELECT * FROM gc_todo_log" + cond + " ORDER BY id DESC LIMIT ? OFFSET ?", args + [limit, offset])
+    return {"items": items, "total": total}
+
+
+def save_todo(todo_id, body):
+    """todo_id 为 None 则新建；否则按 body 里给出的 text / done 更新。"""
+    text = body.get("text")
+    if text is not None:
+        text = " ".join(str(text).split())[:MAX_TODO_LEN]
+        if not text:
+            raise ValueError("待办内容不能为空")
+    if todo_id is None:
+        if text is None:
+            raise ValueError("待办内容不能为空")
+        todo_id = db.x("INSERT INTO gc_todos(text, done, created_at, updated_at) VALUES(?,?,?,?)",
+                       (text, 1 if body.get("done") else 0, now(), now()))
+        log_todo(todo_id, "add", text)
+    else:
+        old = db.one("SELECT * FROM gc_todos WHERE id = ?", (todo_id,))
+        if not old:
+            raise ValueError("这条待办已经不存在了")
+        if text is not None and text != old["text"]:
+            db.x("UPDATE gc_todos SET text = ?, updated_at = ? WHERE id = ?", (text, now(), todo_id))
+            log_todo(todo_id, "edit", text, old["text"])
+        if "done" in body and bool(body["done"]) != bool(old["done"]):
+            db.x("UPDATE gc_todos SET done = ?, updated_at = ? WHERE id = ?", (1 if body["done"] else 0, now(), todo_id))
+            log_todo(todo_id, "done" if body["done"] else "undone", text if text is not None else old["text"])
+    broadcast({"type": "todos"})
+    return db.one("SELECT * FROM gc_todos WHERE id = ?", (todo_id,))
+
+
+def delete_todo(todo_id):
+    old = db.one("SELECT * FROM gc_todos WHERE id = ?", (todo_id,))
+    if old:
+        log_todo(todo_id, "delete", old["text"])
+    db.x("DELETE FROM gc_todos WHERE id = ?", (todo_id,))
+    broadcast({"type": "todos"})
+    return {"ok": True}
+
+
+def group_summaries():
+    groups = db.q("SELECT * FROM gc_groups ORDER BY (archived_at IS NOT NULL), "
+                  "(pinned_at IS NOT NULL) DESC, pinned_at DESC, id DESC")
+    members = db.q("SELECT id, group_id, agent FROM gc_members")
+    last_rows = db.q(
+        "SELECT group_id, MAX(id) AS last_msg_id, "
+        "MAX(CASE WHEN kind != 'user' THEN id ELSE 0 END) AS last_other_id "
+        "FROM gc_messages GROUP BY group_id"
+    )
+    last_by_g = {r["group_id"]: r for r in last_rows}
+    run_by_g, queue_by_g = {}, {}
+    for m in members:
+        st = (_status.get(m["id"]) or {}).get("state", "idle")
+        if st == "running":
+            run_by_g.setdefault(m["group_id"], []).append(m["agent"])
+        elif st == "queued":
+            queue_by_g[m["group_id"]] = queue_by_g.get(m["group_id"], 0) + 1
+    out = []
+    for g in groups:
+        item = dict(g)
+        ra = run_by_g.get(g["id"], [])
+        lr = last_by_g.get(g["id"]) or {}
+        item.update(
+            running=len(ra),
+            running_agents=ra,
+            queued=queue_by_g.get(g["id"], 0),
+            last_msg_id=lr.get("last_msg_id") or 0,
+            last_other_id=lr.get("last_other_id") or 0,
+        )
+        out.append(item)
+    return out
+
+
 def group_detail(gid):
     group = db.one("SELECT * FROM gc_groups WHERE id = ?", (gid,))
     if not group:
@@ -941,6 +1118,217 @@ def group_detail(gid):
     members = [member_view(m) for m in db.q("SELECT * FROM gc_members WHERE group_id = ? ORDER BY id", (gid,))]
     messages = [msg_view(m) for m in db.q("SELECT * FROM gc_messages WHERE group_id = ? ORDER BY id", (gid,))]
     return {"group": group, "members": members, "messages": messages}
+
+
+def update_group(gid, body):
+    """改群：名字、权限、置顶、归档、隐藏。归档的群自动取消置顶。"""
+    group = db.one("SELECT * FROM gc_groups WHERE id = ?", (gid,))
+    if not group:
+        raise ValueError("群不存在")
+    if body.get("perm") in ("standard", "full"):
+        db.x("UPDATE gc_groups SET perm = ? WHERE id = ?", (body["perm"], gid))
+    if "name" in body:
+        name = " ".join(str(body.get("name") or "").split())[:80]
+        if not name:
+            raise ValueError("群名不能为空")
+        db.x("UPDATE gc_groups SET name = ? WHERE id = ?", (name, gid))
+    stamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S.%f")
+    if "pinned" in body:
+        db.x("UPDATE gc_groups SET pinned_at = ? WHERE id = ?", (stamp if body["pinned"] else None, gid))
+    if "archived" in body:
+        if body["archived"]:
+            db.x("UPDATE gc_groups SET archived_at = ?, pinned_at = NULL WHERE id = ?", (stamp, gid))
+        else:
+            db.x("UPDATE gc_groups SET archived_at = NULL WHERE id = ?", (gid,))
+    if "hidden" in body:
+        db.x("UPDATE gc_groups SET hidden_at = ? WHERE id = ?", (stamp if body["hidden"] else None, gid))
+    broadcast({"type": "groups"})
+    return db.one("SELECT * FROM gc_groups WHERE id = ?", (gid,)) or {}
+
+
+# ───────────────────────── 设置（存在库里，多个浏览器共用）─────────────────────────
+MAX_SETTINGS_BYTES = 64 * 1024
+
+
+# ───────────────────────── 本机 agent 连通与检查 ─────────────────────────
+HUB_NAMES = onboard.HUB_NAMES
+PING_PROMPT = "这是一次连通测试。不要调用任何工具，只回复两个字母：ok"
+PING_TIMEOUT = 120
+_ping_locks = {}
+
+
+def run_quiet(cmd, timeout, stdin_text=None, cwd=None):
+    """跑一个子进程，返回（退出码, stdout, stderr）；超时返回退出码 None。"""
+    try:
+        p = subprocess.Popen(cmd, cwd=cwd, env=child_env(), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                             stderr=subprocess.PIPE, **NEW_GROUP)
+    except OSError as e:
+        return -1, "", str(e)
+    try:
+        out, err = p.communicate((stdin_text or "").encode("utf-8"), timeout=timeout)
+    except subprocess.TimeoutExpired:
+        kill_tree(p)
+        p.communicate()
+        return None, "", "超过 %d 秒没有结束" % timeout
+    return p.returncode, out.decode("utf-8", "replace").strip(), err.decode("utf-8", "replace").strip()
+
+
+def hub_link(agent_id):
+    """这个 agent 有没有接到 aihub 中转站（MCP 或命令行）。返回（是否接入, 说明）。"""
+    return onboard.hub_link(agent_id)
+
+
+def link_agent(agent_id):
+    """把 aihub 中转站接到这个 agent 上（网页里的「接入」按钮）。"""
+    agent = get_agents().get(agent_id)
+    if not agent:
+        raise ValueError("本机找不到 %s，请先重新扫描" % agent_id)
+    try:
+        detail = onboard.link(agent_id, agent["bin"])
+    except (onboard.SetupError, OSError) as e:
+        raise ValueError("%s 接入失败：%s" % (agent["label"], e))
+    ok, how = hub_link(agent_id)
+    return {"id": agent_id, "hub_ok": ok, "hub_detail": how, "detail": detail}
+
+
+def is_first_run():
+    """新用户：还没建过任何工作群，也没走完（或跳过）首次引导。"""
+    if db.one("SELECT key FROM gc_settings WHERE key = 'onboarded'"):
+        return False
+    return not db.one("SELECT id FROM gc_groups LIMIT 1")
+
+
+def check_agents():
+    """不花模型额度的静态检查：程序在不在、版本、模型、有没有接到中转站。"""
+    seen = {r["name"]: r["last_seen"] for r in db.q("SELECT name, last_seen FROM agents")} \
+        if db.one("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'agents'") else {}
+    out = []
+    for a in get_agents().values():
+        rc, ver, err = run_quiet([a["bin"], "--version"], 15)
+        linked, how = hub_link(a["id"])
+        hub_name = HUB_NAMES.get(a["id"], a["id"])
+        out.append({
+            "id": a["id"], "label": a["label"], "bin": a["bin"],
+            "version": (ver.splitlines() or [""])[-1][:80] if rc == 0 else "",
+            "version_error": "" if rc == 0 else (err or ver or "退出码 %s" % rc)[-200:],
+            "models": len(a["models"]), "default": a["default"] or "",
+            "hub_ok": linked, "hub_detail": how, "hub_name": hub_name, "hub_last_seen": seen.get(hub_name, ""),
+            "members": db.one("SELECT COUNT(*) AS n FROM gc_members WHERE agent = ?", (a["id"],))["n"],
+        })
+    return out
+
+
+def ping_agent(agent_id):
+    """真的让 agent 回一句话（会用掉一点模型额度）。在临时目录里跑，不进任何工作群。"""
+    agent = get_agents().get(agent_id)
+    if not agent:
+        raise ValueError("本机找不到 %s，请先重新扫描" % agent_id)
+    lock = _ping_locks.setdefault(agent_id, threading.Lock())
+    if not lock.acquire(blocking=False):
+        raise ValueError("%s 的连通测试还在跑，稍等" % agent["label"])
+    cwd = tempfile.mkdtemp(prefix="aihub-ping-")
+    try:
+        b, stdin_text = agent["bin"], PING_PROMPT
+        if agent_id == "claude":
+            cmd = [b, "-p", "--output-format", "text", "--no-session-persistence", "--strict-mcp-config", "--tools", ""]
+        elif agent_id == "codex":
+            cmd = [b, "exec", "--skip-git-repo-check", "--ephemeral", "-s", "read-only", "-"]
+        elif agent_id == "dsh":
+            cmd = [b, "headless", "--patch", dsh_patch_file(agent, None), "--permission-mode", "workspace-write",
+                   "--approval-policy", "never", "-"]
+        elif agent_id == "agy":
+            cmd, stdin_text = [b, "-p", PING_PROMPT, "--output-format", "text"], None
+        else:
+            raise ValueError("不支持的 agent 类型：%s" % agent_id)
+        t0 = datetime.now()
+        rc, out, err = run_quiet(cmd, PING_TIMEOUT, stdin_text, cwd)
+        secs = round((datetime.now() - t0).total_seconds(), 1)
+        ok = rc == 0 and bool(out)
+        reply = (out.splitlines() or [""])[-1][:200]
+        error = "" if ok else ((err or out)[-600:] or ("没有任何输出" if rc == 0 else "退出码 %s" % rc))
+        return {"id": agent_id, "ok": ok, "seconds": secs, "reply": reply if ok else "", "error": error, "at": now()}
+    finally:
+        lock.release()
+        shutil.rmtree(cwd, ignore_errors=True)
+
+
+def get_settings():
+    out = {}
+    for r in db.q("SELECT key, value FROM gc_settings"):
+        try:
+            out[r["key"]] = json.loads(r["value"])
+        except ValueError:
+            pass
+    return out
+
+
+def save_settings(body):
+    if not isinstance(body, dict):
+        raise ValueError("设置格式不对")
+    for k, v in body.items():
+        key = str(k)[:80]
+        data = json.dumps(v, ensure_ascii=False)
+        if len(data.encode("utf-8")) > MAX_SETTINGS_BYTES:
+            raise ValueError("设置「%s」太大了" % key)
+        db.x("INSERT INTO gc_settings(key, value, updated_at) VALUES(?,?,?) "
+             "ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
+             (key, data, now()))
+    broadcast({"type": "settings"})
+    return get_settings()
+
+
+# ───────────────────────── 历史记录（跨群检索消息）─────────────────────────
+HISTORY_PAGE = 60
+
+
+def search_history(params):
+    """按关键词 / 群 / 类型 / 日期检索所有群的消息，新的在前。"""
+    def first(key, default=""):
+        return (params.get(key) or [default])[0]
+
+    where, args = [], []
+    q = first("q").strip()
+    if q:
+        where.append("(m.body LIKE ? OR m.sender LIKE ? OR g.name LIKE ?)")
+        args += ["%%%s%%" % q] * 3
+    gid = first("group")
+    if gid.isdigit():
+        where.append("m.group_id = ?")
+        args.append(int(gid))
+    kind = first("kind")
+    if kind == "user":
+        where.append("m.kind = 'user'")
+    elif kind == "agent":
+        where.append("m.kind NOT IN ('user', 'system')")
+    elif kind == "system":
+        where.append("m.kind = 'system'")
+    since, until = first("since"), first("until")
+    if re.match(r"^\d{4}-\d{2}-\d{2}$", since):
+        where.append("m.created_at >= ?")
+        args.append(since + " 00:00:00")
+    if re.match(r"^\d{4}-\d{2}-\d{2}$", until):
+        where.append("m.created_at <= ?")
+        args.append(until + " 23:59:59")
+    sql_where = ("WHERE " + " AND ".join(where)) if where else ""
+    try:
+        limit = min(max(int(first("limit", str(HISTORY_PAGE))), 1), 200)
+        offset = max(int(first("offset", "0")), 0)
+    except ValueError:
+        limit, offset = HISTORY_PAGE, 0
+    total = db.one("SELECT COUNT(*) AS n FROM gc_messages m JOIN gc_groups g ON g.id = m.group_id %s" % sql_where,
+                   tuple(args))["n"]
+    rows = db.q(
+        "SELECT m.*, g.name AS group_name, g.archived_at AS group_archived "
+        "FROM gc_messages m JOIN gc_groups g ON g.id = m.group_id %s "
+        "ORDER BY m.id DESC LIMIT ? OFFSET ?" % sql_where, tuple(args) + (limit, offset))
+    items = []
+    for r in rows:
+        v = msg_view(r)
+        v["group_id"] = r["group_id"]
+        v["group_name"] = r["group_name"]
+        v["group_archived"] = bool(r["group_archived"])
+        items.append(v)
+    return {"items": items, "total": total, "offset": offset, "limit": limit}
 
 
 # ───────────────────────── HTTP ─────────────────────────
@@ -1036,8 +1424,19 @@ class Handler(BaseHTTPRequestHandler):
                 self.wfile.write(data)
             elif path == "/api/state":
                 self.send_json({"agents": list(get_agents().values()),
-                                "groups": db.q("SELECT * FROM gc_groups ORDER BY id DESC"),
-                                "default_dir": GROUPS_DIR})
+                                "groups": group_summaries(),
+                                "default_dir": GROUPS_DIR,
+                                "first_run": is_first_run()})
+            elif path == "/api/todos":
+                self.send_json({"todos": list_todos()})
+            elif path == "/api/todo-history":
+                self.send_json(todo_history(parse_qs(self.path.partition("?")[2])))
+            elif path == "/api/agents/check":
+                self.send_json({"agents": check_agents()})
+            elif path == "/api/settings":
+                self.send_json({"settings": get_settings()})
+            elif path == "/api/history":
+                self.send_json(search_history(parse_qs(self.path.partition("?")[2])))
             elif path == "/api/events":
                 self.serve_events()
             else:
@@ -1066,6 +1465,20 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json(create_group(body.get("name"), body.get("cwd"), body.get("perm")))
             if path == "/api/rescan":
                 return self.send_json({"agents": list(scan_agents().values())})
+            if path == "/api/todos":
+                return self.send_json(save_todo(None, body))
+            if path == "/api/settings":
+                return self.send_json({"settings": save_settings(body.get("settings", body))})
+            m = re.match(r"^/api/agents/([a-z]+)/ping$", path)
+            if m:
+                return self.send_json(ping_agent(m.group(1)))
+            m = re.match(r"^/api/agents/([a-z]+)/link$", path)
+            if m:
+                return self.send_json(link_agent(m.group(1)))
+            m = re.match(r"^/api/todos/(\d+)/(update|delete)$", path)
+            if m:
+                tid = int(m.group(1))
+                return self.send_json(save_todo(tid, body) if m.group(2) == "update" else delete_todo(tid))
             m = re.match(r"^/api/groups/(\d+)/(messages|update|delete)$", path)
             if m:
                 gid, action = int(m.group(1)), m.group(2)
@@ -1073,12 +1486,7 @@ class Handler(BaseHTTPRequestHandler):
                     return self.send_json(send_user_message(gid, body.get("body"), body.get("reply_to"),
                                                                  body.get("attachments")))
                 if action == "update":
-                    if body.get("perm") in ("standard", "full"):
-                        db.x("UPDATE gc_groups SET perm = ? WHERE id = ?", (body["perm"], gid))
-                    if (body.get("name") or "").strip():
-                        db.x("UPDATE gc_groups SET name = ? WHERE id = ?", (body["name"].strip(), gid))
-                    broadcast({"type": "groups"})
-                    return self.send_json(db.one("SELECT * FROM gc_groups WHERE id = ?", (gid,)) or {})
+                    return self.send_json(update_group(gid, body))
                 for mem in db.q("SELECT id FROM gc_members WHERE group_id = ?", (gid,)):
                     if mem["id"] in _workers:
                         _workers[mem["id"]].stop()
@@ -1125,17 +1533,93 @@ class Handler(BaseHTTPRequestHandler):
 
 class Server(ThreadingHTTPServer):
     daemon_threads = True
-    allow_reuse_address = True
+    allow_reuse_address = not WINDOWS  # Windows 上这个选项会让两个进程同时占住同一个端口
+
+
+PID_FILE = os.path.join(RUN_DIR, "chat.json")  # 正在运行的服务：{"pid", "url"}
+
+
+def running_service():
+    """如果已经有一个 aihub chat 在跑（且真的有响应），返回 {"pid", "url"}，否则 None。"""
+    info = read_json(PID_FILE)
+    if not isinstance(info, dict) or not info.get("url"):
+        return None
+    try:
+        import urllib.request
+        with urllib.request.urlopen(info["url"] + "api/state", timeout=3) as r:
+            return info if r.status == 200 else None
+    except Exception:
+        return None
+
+
+def start_detached(args):
+    """在后台启动服务（不占着终端），等它就绪后打印网址。"""
+    import time
+    info = running_service()
+    if info:
+        print("aihub 工作群已经在运行：%s" % info["url"])
+    else:
+        os.makedirs(RUN_DIR, exist_ok=True)
+        log = open(os.path.join(DATA_DIR, "chat.log"), "ab")
+        flags = {"creationflags": 0x00000008 | subprocess.CREATE_NEW_PROCESS_GROUP | getattr(subprocess, "CREATE_NO_WINDOW", 0)} \
+            if WINDOWS else {"start_new_session": True}  # 0x8 = DETACHED_PROCESS
+        child = subprocess.Popen([sys.executable, "-u", os.path.realpath(__file__), "--no-open", "--port", str(args.port)],
+                                 cwd=BASE, stdin=subprocess.DEVNULL, stdout=log, stderr=log, **flags)
+        for _ in range(120):
+            time.sleep(0.5)
+            info = read_json(PID_FILE)
+            if isinstance(info, dict) and info.get("pid") == child.pid and running_service():
+                break
+            if child.poll() is not None:
+                print("后台启动失败（退出码 %s），日志见 %s" % (child.returncode, log.name), file=sys.stderr)
+                return 1
+        else:
+            print("启动后 60 秒内没有响应，日志见 %s" % log.name, file=sys.stderr)
+            return 1
+        print("aihub 工作群已在后台启动：%s\n停止：aihub chat --stop" % info["url"])
+    if not args.no_open:
+        webbrowser.open(info["url"])
+    return 0
+
+
+def stop_service():
+    info = running_service()
+    if not info:
+        print("没有发现由 aihub chat 启动、正在运行的服务")
+        return 1
+    try:
+        if WINDOWS:
+            subprocess.run(["taskkill", "/T", "/F", "/PID", str(info["pid"])], stdin=subprocess.DEVNULL,
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=15)
+        else:
+            os.kill(int(info["pid"]), signal.SIGTERM)
+        os.remove(PID_FILE)
+    except (OSError, ValueError, subprocess.SubprocessError) as e:
+        print("停止失败：%s" % e, file=sys.stderr)
+        return 1
+    print("已停止 %s（正在干活的群成员也会一起停下）" % info["url"])
+    return 0
 
 
 def main(argv=None):
     global db
     p = argparse.ArgumentParser(prog="aihub chat", description="多 agent 工作群（本地网页）")
+    p.add_argument("--detach", action="store_true", help="在后台运行，不占着终端（日志在 data/chat.log）")
+    p.add_argument("--stop", action="store_true", help="停止正在运行的服务")
     p.add_argument("--port", type=int, default=8765)
     p.add_argument("--no-open", action="store_true", help="不自动打开浏览器")
     p.add_argument("--scan", action="store_true", help="只扫描并列出本机 agent 后退出")
     args = p.parse_args(argv)
+    for stream in (sys.stdout, sys.stderr):  # Windows 控制台的编码不一定能显示所有字符，别因此崩掉
+        try:
+            stream.reconfigure(errors="replace")
+        except (AttributeError, ValueError):
+            pass
 
+    if args.stop:
+        return stop_service()
+    if args.detach:
+        return start_detached(args)
     agents = scan_agents()
     if args.scan:
         for a in agents.values():
@@ -1144,6 +1628,7 @@ def main(argv=None):
                 a["default"] or "（agent 自己的默认）", "、".join(m["id"] for m in a["models"]) or "（未发现）"))
         return 0
     db = DB(DB_PATH)
+    backfill_todo_log()
     server = None
     for port in range(args.port, args.port + 10):
         try:
@@ -1155,9 +1640,21 @@ def main(argv=None):
         print("端口 %d-%d 都被占用了" % (args.port, args.port + 9), file=sys.stderr)
         return 1
     url = "http://127.0.0.1:%d/" % server.server_address[1]
+    try:
+        os.makedirs(RUN_DIR, exist_ok=True)
+        with open(PID_FILE, "w", encoding="utf-8") as f:
+            json.dump({"pid": os.getpid(), "url": url}, f)
+    except OSError:
+        pass
     print("aihub 工作群已启动：%s\n发现 agent：%s\n按 Ctrl+C 退出" % (url, "、".join(agents) or "无"))
     if not args.no_open:
         threading.Timer(0.4, webbrowser.open, (url,)).start()
+    def on_term(*_):  # aihub chat --stop / kill：和 Ctrl+C 一样收尾，把正在跑的 agent 进程也停掉
+        raise KeyboardInterrupt
+    try:
+        signal.signal(signal.SIGTERM, on_term)
+    except (ValueError, OSError):
+        pass
     try:
         server.serve_forever()
     except KeyboardInterrupt:
