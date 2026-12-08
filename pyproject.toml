@@ -1,0 +1,21 @@
+[project]
+name = "aihub-chat"
+dynamic = ["version"]
+requires-python = ">=3.8"
+dependencies = []
+
+[dependency-groups]
+dev = [
+    "coverage==7.13.5; python_version >= '3.10'",
+    "ruff==0.15.0",
+]
+
+[tool.uv]
+package = false
+
+[tool.ruff]
+target-version = "py38"
+
+[tool.coverage.run]
+source = ["src"]
+patch = ["subprocess"]

@@ -1,0 +1,589 @@
+"""Group chat use cases, with server-owned storage and session state."""
+import json
+import os
+import queue
+import re
+import shutil
+import tempfile
+import threading
+from contextlib import contextmanager
+from datetime import datetime
+
+import onboard
+
+from . import agents
+from .attachments import attachment_info, build_prompt
+from .paths import DB_PATH, GROUPS_DIR, now
+from .sessions import Sessions
+from .storage import ChatStore
+
+MENTION_RE = re.compile(r"(?<![A-Za-z0-9_@.])@([A-Za-z0-9_\-]+)(?::([^\s，。、；;,]+))?")
+MODEL_TOKEN_RE = re.compile(r"[ \t]+([^\s，。、；;,@]+)")
+
+NAME_RE = re.compile(r"^[A-Za-z0-9_\-]{1,32}$")
+MAX_TODO_LEN = 2000
+MAX_SETTINGS_BYTES = 64 * 1024
+MAX_ATTACHMENTS = 20
+HISTORY_PAGE = 60
+
+
+def msg_view(m):
+    """把库里的 attachments（JSON 文本）还原成列表。"""
+    if m is not None:
+        try:
+            atts = json.loads(m.get("attachments") or "[]")
+        except ValueError:
+            atts = []
+        m["attachments"] = atts if isinstance(atts, list) else []
+    return m
+
+
+
+class ChatService:
+    def __init__(self, path=DB_PATH, groups_dir=GROUPS_DIR, discovered=None, run_turn=agents.run_turn):
+        self.db = ChatStore(path)
+        self.groups_dir = groups_dir
+        self.sessions = Sessions(self, run_turn)
+        self._agents = discovered or {}
+        self._agents_lock = threading.Lock()
+        self._scan_lock = threading.Lock()
+        self._ping_locks = {agent_id: threading.Lock() for agent_id in onboard.HUB_NAMES}
+        self._link_lock = threading.Lock()
+        self._dispatch_lock = threading.RLock()
+        self._clients = set()
+        self._clients_lock = threading.Lock()
+        self._closed = False
+
+    def get_agents(self):
+        with self._agents_lock:
+            return dict(self._agents)
+
+    def rescan(self):
+        with self._scan_lock:
+            discovered = agents.scan_agents()
+            with self._agents_lock:
+                self._agents = discovered
+                return dict(discovered)
+
+    @contextmanager
+    def subscribe(self):
+        client = queue.Queue(maxsize=256)
+        with self._clients_lock:
+            if self._closed:
+                client.put_nowait(None)
+            else:
+                self._clients.add(client)
+        try:
+            yield client
+        finally:
+            with self._clients_lock:
+                self._clients.discard(client)
+
+    def broadcast(self, event):
+        data = json.dumps(event, ensure_ascii=False)
+        with self._clients_lock:
+            for client in list(self._clients):
+                try:
+                    client.put_nowait(data)
+                except queue.Full:
+                    self._disconnect(client)
+
+    def _disconnect(self, client):
+        self._clients.discard(client)
+        while True:
+            try:
+                client.get_nowait()
+            except queue.Empty:
+                break
+        client.put_nowait(None)
+
+    def disconnect_clients(self):
+        with self._clients_lock:
+            self._closed = True
+            for client in list(self._clients):
+                self._disconnect(client)
+
+    def close(self):
+        self.disconnect_clients()
+        self.sessions.close()
+        self.db.close()
+
+    def get_group(self, gid):
+        return self.db.one("SELECT * FROM gc_groups WHERE id = ?", (gid,))
+
+    def get_member(self, member_id):
+        return self.db.one("SELECT * FROM gc_members WHERE id = ?", (member_id,))
+
+    def member_view(self, member, status=None):
+        if status is None:
+            status = self.sessions.status(member["id"])
+        return dict(member, state=status.get("state", "idle"), queued=status.get("queued", 0),
+                    activity=status.get("activity", ""))
+
+    def push_member(self, member_id, status=None):
+        member = self.get_member(member_id)
+        if member:
+            self.broadcast({"type": "member", "group_id": member["group_id"],
+                            "member": self.member_view(member, status)})
+
+    def save_session(self, member_id, session_id):
+        self.db.x("UPDATE gc_members SET session_id = ? WHERE id = ?", (session_id, member_id))
+        self.push_member(member_id)
+
+    def _insert_message(self, group_id, sender, kind, body, reply_to=None, attachments=None):
+        mid = self.db.x(
+            "INSERT INTO gc_messages(group_id, sender, kind, body, reply_to, created_at, attachments) VALUES(?,?,?,?,?,?,?)",
+            (group_id, sender, kind, body, reply_to, now(),
+             json.dumps(attachments, ensure_ascii=False) if attachments else None),
+        )
+        return msg_view(self.db.one("SELECT * FROM gc_messages WHERE id = ?", (mid,)))
+
+    def _push_message(self, msg):
+        self.broadcast({"type": "message", "group_id": msg["group_id"], "message": msg})
+
+    def post_message(self, group_id, sender, kind, body, reply_to=None):
+        with self.db.transaction():
+            if not self.get_group(group_id):
+                return  # 群已删除，丢弃此前启动的任务输出。
+            msg = self._insert_message(group_id, sender, kind, body, reply_to)
+        self._push_message(msg)
+
+    def _create_member(self, group_id, agent_id, model):
+        rows = self.db.q("SELECT name, agent FROM gc_members WHERE group_id = ?", (group_id,))
+        names = {row["name"] for row in rows}
+        suffixes = [row["name"].rsplit("-", 1)[-1] for row in rows if row["agent"] == agent_id]
+        number = max((int(suffix) for suffix in suffixes if suffix.isdecimal()), default=0) + 1
+        while "%s-%d" % (agent_id, number) in names:
+            number += 1
+        name = "%s-%d" % (agent_id, number)
+        mid = self.db.x("INSERT INTO gc_members(group_id, name, agent, model, created_at) VALUES(?,?,?,?,?)",
+                        (group_id, name, agent_id, model, now()))
+        return self.get_member(mid)
+
+    def rename_member(self, member_id, new_name):
+        """改群成员的名字。名字要能被 @ 提及（字母、数字、_、-），群内不能重名；
+        成员工作中不能改（否则它这一轮的回复会落在旧名字下）。历史消息的发送者一并改掉。"""
+        with self._dispatch_lock:
+            m = self.db.one("SELECT * FROM gc_members WHERE id = ?", (member_id,))
+            if not m:
+                raise ValueError("成员不存在")
+            new = str(new_name or "").strip().lstrip("@").lower()
+            if not NAME_RE.match(new):
+                raise ValueError("名字只能用字母、数字、下划线和短横线，1～32 个字符")
+            old = m["name"]
+            if new == old:
+                return self.member_view(m)
+            if self.sessions.status(member_id):
+                raise ValueError("%s 正在工作，等它空闲了再改名" % old)
+            if self.db.one("SELECT id FROM gc_members WHERE group_id = ? AND name = ?", (m["group_id"], new)):
+                raise ValueError("群里已经有叫 %s 的成员了" % new)
+            with self.db.transaction():
+                self.db.x("UPDATE gc_members SET name = ? WHERE id = ?", (new, member_id))
+                self.db.x("UPDATE gc_messages SET sender = ? WHERE group_id = ? AND sender = ? AND kind NOT IN ('user', 'system')",
+                     (new, m["group_id"], old))
+            self.post_message(m["group_id"], "system", "system", "%s 已改名为 %s" % (old, new))
+            mem = self.db.one("SELECT * FROM gc_members WHERE id = ?", (member_id,))
+            self.broadcast({"type": "member_renamed", "group_id": m["group_id"], "old": old, "member": self.member_view(mem)})
+            return self.member_view(mem)
+
+    def _parse_mentions(self, group_id, body, available):
+        """@已有成员名 → 该成员的会话；@agent类型[ 模型] → 新建一个成员（新会话）。
+        返回改写后的正文、目标成员、新成员 ID 和提示。"""
+        members = {m["name"]: m for m in self.db.q("SELECT * FROM gc_members WHERE group_id = ?", (group_id,))}
+        out, pos, targets, created, notes = [], 0, [], [], []
+        for m in MENTION_RE.finditer(body):
+            if m.start() < pos:
+                continue
+            name, explicit, end = m.group(1).lower(), m.group(2), m.end()
+            if name in members and not explicit:
+                mem = members[name]
+            else:
+                agent = available.get(agents.ALIASES.get(name, name))
+                if not agent:
+                    notes.append("没有叫 @%s 的成员或 agent，这个 @ 没有转发" % m.group(1))
+                    continue
+                model = None
+                if explicit:
+                    model = agents.resolve_model(agent, explicit) or (explicit if agent["free_model"] else None)
+                    if not model:
+                        notes.append("%s 没有模型「%s」，改用默认模型" % (agent["label"], explicit))
+                else:
+                    mm = MODEL_TOKEN_RE.match(body, end)
+                    found = mm and agents.resolve_model(agent, mm.group(1))
+                    if found:
+                        model, end = found, mm.end()
+                mem = self._create_member(group_id, agent["id"], model)
+                created.append(mem["id"])
+                members[mem["name"]] = mem
+            out += [body[pos:m.start()], "@" + mem["name"]]
+            pos = end
+            if all(t["id"] != mem["id"] for t in targets):
+                targets.append(mem)
+        out.append(body[pos:])
+        return "".join(out), targets, created, notes
+
+    def reply_fallback_targets(self, group_id, quoted):
+        """回复消息且正文里没写 @ 时，沿引用链找出对应的已有群成员（旧模型）。"""
+        if not quoted:
+            return []
+        members = {m["name"].lower(): m for m in self.db.q("SELECT * FROM gc_members WHERE group_id = ?", (group_id,))}
+        seen, cur = set(), quoted
+        while cur and cur["id"] not in seen:
+            seen.add(cur["id"])
+            if cur["kind"] == "agent":
+                mem = members.get((cur["sender"] or "").lower())
+                if mem:
+                    return [mem]
+            elif cur["kind"] == "user":
+                found = []
+                for m in MENTION_RE.finditer(cur["body"] or ""):
+                    if m.group(2):  # @agent:model 是新建写法，不是旧模型
+                        continue
+                    mem = members.get(m.group(1).lower())
+                    if mem and all(t["id"] != mem["id"] for t in found):
+                        found.append(mem)
+                if found:
+                    return found
+            rid = cur.get("reply_to")
+            cur = msg_view(self.db.one("SELECT * FROM gc_messages WHERE id = ? AND group_id = ?", (rid, group_id))) if rid else None
+        return []
+
+    def send_user_message(self, group_id, body, reply_to, attachments=None):
+        with self._dispatch_lock:
+            group = self.get_group(group_id)
+            if not group:
+                raise ValueError("群不存在")
+            body = (body or "").strip()
+            if not isinstance(attachments, list):
+                attachments = []
+            if len(attachments) > MAX_ATTACHMENTS:
+                raise ValueError("一条消息最多带 %d 个附件" % MAX_ATTACHMENTS)
+            atts = [attachment_info(group, a) for a in attachments]
+            if not all(atts):
+                raise ValueError("有附件已不存在，请重新上传")
+            if not body and not atts:
+                raise ValueError("消息不能为空")
+            quoted = msg_view(self.db.one("SELECT * FROM gc_messages WHERE id = ? AND group_id = ?", (reply_to, group_id))) if reply_to else None
+            available = self.get_agents()
+            with self.db.transaction():
+                body, targets, created, notes = self._parse_mentions(group_id, body, available)
+                if quoted and not targets:
+                    targets = self.reply_fallback_targets(group_id, quoted)
+                msg = self._insert_message(group_id, "user", "user", body, quoted["id"] if quoted else None, atts)
+                if not targets and not notes:
+                    notes.append("这条消息没有 @任何人，也不是回复某个 agent，所以只留在群里、没有转发")
+                notices = [self._insert_message(group_id, "system", "system", note, msg["id"]) for note in notes]
+            for member_id in created:
+                self.push_member(member_id)
+            self._push_message(msg)
+            for notice in notices:
+                self._push_message(notice)
+            all_members = self.db.q("SELECT * FROM gc_members WHERE group_id = ?", (group_id,))
+            for t in targets:
+                self.sessions.submit(t["id"], build_prompt(group, t, msg, quoted, all_members), msg["id"])
+            return msg
+
+    def create_group(self, name, cwd, perm):
+        name = (name or "").strip()
+        if not name:
+            raise ValueError("群名不能为空")
+        cwd = (cwd or "").strip()
+        if cwd:
+            cwd = os.path.abspath(os.path.expanduser(cwd))
+        else:
+            cwd = os.path.join(self.groups_dir, re.sub(r'[\\/:*?"<>|\s]+', "-", name).strip("-.") or "group")
+        os.makedirs(cwd, exist_ok=True)
+        gid = self.db.x("INSERT INTO gc_groups(name, cwd, perm, created_at) VALUES(?,?,?,?)",
+                   (name, cwd, "full" if perm == "full" else "standard", now()))
+        self.broadcast({"type": "groups"})
+        return self.get_group(gid)
+
+    def delete_group(self, gid):
+        with self._dispatch_lock:
+            with self.db.transaction():
+                members = self.db.q("SELECT id FROM gc_members WHERE group_id = ?", (gid,))
+                self.db.x("DELETE FROM gc_messages WHERE group_id = ?", (gid,))
+                self.db.x("DELETE FROM gc_members WHERE group_id = ?", (gid,))
+                self.db.x("DELETE FROM gc_groups WHERE id = ?", (gid,))
+            for member in members:
+                self.sessions.stop(member["id"])
+            self.broadcast({"type": "groups"})
+        return {"ok": True}
+
+    # ───────────────────────── 待办事项（侧栏，全局一份）─────────────────────────
+
+    def list_todos(self):
+        return self.db.q("SELECT * FROM gc_todos ORDER BY done, id")
+
+    def log_todo(self, todo_id, action, text, old_text=None, stamp=None):
+        """待办历史：add 新建 / edit 修改 / done 完成 / undone 取消完成 / delete 删除。"""
+        self.db.x("INSERT INTO gc_todo_log(todo_id, action, text, old_text, created_at) VALUES(?,?,?,?,?)",
+             (todo_id, action, text, old_text, stamp or now()))
+
+    def todo_history(self, params):
+        def one(k, d=""):
+            return (params.get(k) or [d])[0].strip()
+        where, args = [], []
+        for term in one("q").split():
+            like = "%" + term.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+            where.append("(text LIKE ? ESCAPE '\\' OR IFNULL(old_text, '') LIKE ? ESCAPE '\\')")
+            args += [like, like]
+        if one("action") in ("add", "edit", "done", "undone", "delete"):
+            where.append("action = ?")
+            args.append(one("action"))
+        if one("since"):
+            where.append("created_at >= ?")
+            args.append(one("since"))
+        if one("until"):
+            where.append("created_at <= ?")
+            args.append(one("until") + " 23:59:59")
+        cond = (" WHERE " + " AND ".join(where)) if where else ""
+        try:
+            limit, offset = max(1, min(200, int(one("limit", "60")))), max(0, int(one("offset", "0")))
+        except ValueError:
+            limit, offset = 60, 0
+        total = self.db.one("SELECT COUNT(*) AS n FROM gc_todo_log" + cond, args)["n"]
+        items = self.db.q("SELECT * FROM gc_todo_log" + cond + " ORDER BY id DESC LIMIT ? OFFSET ?", args + [limit, offset])
+        return {"items": items, "total": total}
+
+    def save_todo(self, todo_id, body):
+        """todo_id 为 None 则新建；否则按 body 里给出的 text / done 更新。"""
+        text = body.get("text")
+        if text is not None:
+            text = " ".join(str(text).split())[:MAX_TODO_LEN]
+            if not text:
+                raise ValueError("待办内容不能为空")
+        with self.db.transaction():
+            if todo_id is None:
+                if text is None:
+                    raise ValueError("待办内容不能为空")
+                todo_id = self.db.x("INSERT INTO gc_todos(text, done, created_at, updated_at) VALUES(?,?,?,?)",
+                               (text, 1 if body.get("done") else 0, now(), now()))
+                self.log_todo(todo_id, "add", text)
+            else:
+                old = self.db.one("SELECT * FROM gc_todos WHERE id = ?", (todo_id,))
+                if not old:
+                    raise ValueError("这条待办已经不存在了")
+                if text is not None and text != old["text"]:
+                    self.db.x("UPDATE gc_todos SET text = ?, updated_at = ? WHERE id = ?", (text, now(), todo_id))
+                    self.log_todo(todo_id, "edit", text, old["text"])
+                if "done" in body and bool(body["done"]) != bool(old["done"]):
+                    self.db.x("UPDATE gc_todos SET done = ?, updated_at = ? WHERE id = ?", (1 if body["done"] else 0, now(), todo_id))
+                    self.log_todo(todo_id, "done" if body["done"] else "undone", text if text is not None else old["text"])
+        self.broadcast({"type": "todos"})
+        return self.db.one("SELECT * FROM gc_todos WHERE id = ?", (todo_id,))
+
+    def delete_todo(self, todo_id):
+        with self.db.transaction():
+            old = self.db.one("SELECT * FROM gc_todos WHERE id = ?", (todo_id,))
+            if old:
+                self.log_todo(todo_id, "delete", old["text"])
+            self.db.x("DELETE FROM gc_todos WHERE id = ?", (todo_id,))
+        self.broadcast({"type": "todos"})
+        return {"ok": True}
+
+    def group_summaries(self):
+        groups = self.db.q("SELECT * FROM gc_groups ORDER BY (archived_at IS NOT NULL), "
+                      "(pinned_at IS NOT NULL) DESC, pinned_at DESC, id DESC")
+        members = self.db.q("SELECT id, group_id, agent FROM gc_members")
+        last_rows = self.db.q(
+            "SELECT group_id, MAX(id) AS last_msg_id, "
+            "MAX(CASE WHEN kind != 'user' THEN id ELSE 0 END) AS last_other_id "
+            "FROM gc_messages GROUP BY group_id"
+        )
+        last_by_g = {r["group_id"]: r for r in last_rows}
+        run_by_g, queue_by_g = {}, {}
+        for m in members:
+            st = (self.sessions.status(m["id"])).get("state", "idle")
+            if st == "running":
+                run_by_g.setdefault(m["group_id"], []).append(m["agent"])
+            elif st == "queued":
+                queue_by_g[m["group_id"]] = queue_by_g.get(m["group_id"], 0) + 1
+        out = []
+        for g in groups:
+            item = dict(g)
+            ra = run_by_g.get(g["id"], [])
+            lr = last_by_g.get(g["id"]) or {}
+            item.update(
+                running=len(ra),
+                running_agents=ra,
+                queued=queue_by_g.get(g["id"], 0),
+                last_msg_id=lr.get("last_msg_id") or 0,
+                last_other_id=lr.get("last_other_id") or 0,
+            )
+            out.append(item)
+        return out
+
+    def group_detail(self, gid):
+        group = self.get_group(gid)
+        if not group:
+            raise ValueError("群不存在")
+        members = [self.member_view(m) for m in self.db.q("SELECT * FROM gc_members WHERE group_id = ? ORDER BY id", (gid,))]
+        messages = [msg_view(m) for m in self.db.q("SELECT * FROM gc_messages WHERE group_id = ? ORDER BY id", (gid,))]
+        return {"group": group, "members": members, "messages": messages}
+
+    def update_group(self, gid, body):
+        """改群：名字、权限、置顶、归档、隐藏。归档的群自动取消置顶。"""
+        with self.db.transaction():
+            group = self.get_group(gid)
+            if not group:
+                raise ValueError("群不存在")
+            if body.get("perm") in ("standard", "full"):
+                self.db.x("UPDATE gc_groups SET perm = ? WHERE id = ?", (body["perm"], gid))
+            if "name" in body:
+                name = " ".join(str(body.get("name") or "").split())[:80]
+                if not name:
+                    raise ValueError("群名不能为空")
+                self.db.x("UPDATE gc_groups SET name = ? WHERE id = ?", (name, gid))
+            stamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S.%f")
+            if "pinned" in body:
+                self.db.x("UPDATE gc_groups SET pinned_at = ? WHERE id = ?", (stamp if body["pinned"] else None, gid))
+            if "archived" in body:
+                if body["archived"]:
+                    self.db.x("UPDATE gc_groups SET archived_at = ?, pinned_at = NULL WHERE id = ?", (stamp, gid))
+                else:
+                    self.db.x("UPDATE gc_groups SET archived_at = NULL WHERE id = ?", (gid,))
+            if "hidden" in body:
+                self.db.x("UPDATE gc_groups SET hidden_at = ? WHERE id = ?", (stamp if body["hidden"] else None, gid))
+        self.broadcast({"type": "groups"})
+        return self.get_group(gid) or {}
+
+    # ───────────────────────── 本机 agent 连通与检查 ─────────────────────────
+
+    def link_agent(self, agent_id):
+        """把 aihub 中转站接到这个 agent 上（网页里的「接入」按钮）。"""
+        agent = self.get_agents().get(agent_id)
+        if not agent:
+            raise ValueError("本机找不到 %s，请先重新扫描" % agent_id)
+        try:
+            with self._link_lock:
+                detail = onboard.link(agent_id, agent["bin"])
+        except (onboard.SetupError, OSError) as e:
+            raise ValueError("%s 接入失败：%s" % (agent["label"], e))
+        ok, how = onboard.hub_link(agent_id)
+        return {"id": agent_id, "hub_ok": ok, "hub_detail": how, "detail": detail}
+
+    def is_first_run(self):
+        """新用户：还没建过任何工作群，也没走完（或跳过）首次引导。"""
+        if self.db.one("SELECT key FROM gc_settings WHERE key = 'onboarded'"):
+            return False
+        return not self.db.one("SELECT id FROM gc_groups LIMIT 1")
+
+    def check_agents(self):
+        """不花模型额度的静态检查：程序在不在、版本、模型、有没有接到中转站。"""
+        seen = {r["name"]: r["last_seen"] for r in self.db.q("SELECT name, last_seen FROM agents")} \
+            if self.db.one("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'agents'") else {}
+        out = []
+        for a in self.get_agents().values():
+            rc, ver, err = agents.run_quiet([a["bin"], "--version"], 15)
+            linked, how = onboard.hub_link(a["id"])
+            hub_name = onboard.HUB_NAMES.get(a["id"], a["id"])
+            out.append({
+                "id": a["id"], "label": a["label"], "bin": a["bin"],
+                "version": (ver.splitlines() or [""])[-1][:80] if rc == 0 else "",
+                "version_error": "" if rc == 0 else (err or ver or "退出码 %s" % rc)[-200:],
+                "models": len(a["models"]), "default": a["default"] or "",
+                "hub_ok": linked, "hub_detail": how, "hub_name": hub_name, "hub_last_seen": seen.get(hub_name, ""),
+                "members": self.db.one("SELECT COUNT(*) AS n FROM gc_members WHERE agent = ?", (a["id"],))["n"],
+            })
+        return out
+
+    def ping_agent(self, agent_id):
+        """真的让 agent 回一句话（会用掉一点模型额度）。在临时目录里跑，不进任何工作群。"""
+        agent = self.get_agents().get(agent_id)
+        if not agent:
+            raise ValueError("本机找不到 %s，请先重新扫描" % agent_id)
+        lock = self._ping_locks.get(agent_id)
+        if lock is None:
+            raise ValueError("不支持的 agent 类型：%s" % agent_id)
+        if not lock.acquire(blocking=False):
+            raise ValueError("%s 的连通测试还在跑，稍等" % agent["label"])
+        cwd = None
+        try:
+            cwd = tempfile.mkdtemp(prefix="aihub-ping-")
+            t0 = datetime.now()
+            rc, out, err = agents.ping(agent, cwd)
+            secs = round((datetime.now() - t0).total_seconds(), 1)
+            ok = rc == 0 and bool(out)
+            reply = (out.splitlines() or [""])[-1][:200]
+            error = "" if ok else ((err or out)[-600:] or ("没有任何输出" if rc == 0 else "退出码 %s" % rc))
+            return {"id": agent_id, "ok": ok, "seconds": secs, "reply": reply if ok else "", "error": error, "at": now()}
+        finally:
+            lock.release()
+            if cwd:
+                shutil.rmtree(cwd, ignore_errors=True)
+
+    def get_settings(self):
+        out = {}
+        for r in self.db.q("SELECT key, value FROM gc_settings"):
+            try:
+                out[r["key"]] = json.loads(r["value"])
+            except ValueError:
+                pass
+        return out
+
+    def save_settings(self, body):
+        if not isinstance(body, dict):
+            raise ValueError("设置格式不对")
+        with self.db.transaction():
+            for k, v in body.items():
+                key = str(k)[:80]
+                data = json.dumps(v, ensure_ascii=False)
+                if len(data.encode("utf-8")) > MAX_SETTINGS_BYTES:
+                    raise ValueError("设置「%s」太大了" % key)
+                self.db.x("INSERT INTO gc_settings(key, value, updated_at) VALUES(?,?,?) "
+                     "ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
+                     (key, data, now()))
+        self.broadcast({"type": "settings"})
+        return self.get_settings()
+
+    # ───────────────────────── 历史记录（跨群检索消息）─────────────────────────
+
+    def search_history(self, params):
+        """按关键词 / 群 / 类型 / 日期检索所有群的消息，新的在前。"""
+        def first(key, default=""):
+            return (params.get(key) or [default])[0]
+
+        where, args = [], []
+        q = first("q").strip()
+        if q:
+            where.append("(m.body LIKE ? OR m.sender LIKE ? OR g.name LIKE ?)")
+            args += ["%%%s%%" % q] * 3
+        gid = first("group")
+        if gid.isdigit():
+            where.append("m.group_id = ?")
+            args.append(int(gid))
+        kind = first("kind")
+        if kind == "user":
+            where.append("m.kind = 'user'")
+        elif kind == "agent":
+            where.append("m.kind NOT IN ('user', 'system')")
+        elif kind == "system":
+            where.append("m.kind = 'system'")
+        since, until = first("since"), first("until")
+        if re.match(r"^\d{4}-\d{2}-\d{2}$", since):
+            where.append("m.created_at >= ?")
+            args.append(since + " 00:00:00")
+        if re.match(r"^\d{4}-\d{2}-\d{2}$", until):
+            where.append("m.created_at <= ?")
+            args.append(until + " 23:59:59")
+        sql_where = ("WHERE " + " AND ".join(where)) if where else ""
+        try:
+            limit = min(max(int(first("limit", str(HISTORY_PAGE))), 1), 200)
+            offset = max(int(first("offset", "0")), 0)
+        except ValueError:
+            limit, offset = HISTORY_PAGE, 0
+        total = self.db.one("SELECT COUNT(*) AS n FROM gc_messages m JOIN gc_groups g ON g.id = m.group_id %s" % sql_where,
+                       tuple(args))["n"]
+        rows = self.db.q(
+            "SELECT m.*, g.name AS group_name, g.archived_at AS group_archived "
+            "FROM gc_messages m JOIN gc_groups g ON g.id = m.group_id %s "
+            "ORDER BY m.id DESC LIMIT ? OFFSET ?" % sql_where, tuple(args) + (limit, offset))
+        items = []
+        for r in rows:
+            v = msg_view(r)
+            v["group_id"] = r["group_id"]
+            v["group_name"] = r["group_name"]
+            v["group_archived"] = bool(r["group_archived"])
+            items.append(v)
+        return {"items": items, "total": total, "offset": offset, "limit": limit}

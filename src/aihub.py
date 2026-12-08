@@ -11,48 +11,15 @@
 import argparse
 import json
 import os
-import sqlite3
 import sys
-from datetime import datetime
+from contextlib import closing
 
-DATA_DIR = os.path.join(os.path.dirname(os.path.realpath(__file__)), "data")
-DB_PATH = os.environ.get("AIHUB_DB") or os.path.join(DATA_DIR, "hub.db")
-VERSION = "1.0.0"
-
-SCHEMA = """
-CREATE TABLE IF NOT EXISTS notes (
-    key        TEXT PRIMARY KEY,
-    content    TEXT NOT NULL,
-    tags       TEXT NOT NULL DEFAULT '',
-    author     TEXT NOT NULL,
-    created_at TEXT NOT NULL,
-    updated_at TEXT NOT NULL
-);
-CREATE TABLE IF NOT EXISTS messages (
-    id         INTEGER PRIMARY KEY AUTOINCREMENT,
-    sender     TEXT NOT NULL,
-    recipient  TEXT NOT NULL,
-    body       TEXT NOT NULL,
-    created_at TEXT NOT NULL
-);
-CREATE TABLE IF NOT EXISTS reads (
-    msg_id INTEGER NOT NULL,
-    agent  TEXT NOT NULL,
-    PRIMARY KEY (msg_id, agent)
-);
-CREATE TABLE IF NOT EXISTS agents (
-    name      TEXT PRIMARY KEY,
-    last_seen TEXT NOT NULL
-);
-"""
+from aihub_runtime.paths import DB_PATH, VERSION, now
+from aihub_runtime.storage import HUB_SCHEMA, connect, write_transaction
 
 
 class HubError(Exception):
     pass
-
-
-def now():
-    return datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
 
 def norm_agent(name):
@@ -65,13 +32,16 @@ def norm_agent(name):
 class Hub:
     def __init__(self, agent, path=None):
         self.agent = norm_agent(agent)
-        path = path or DB_PATH
-        os.makedirs(os.path.dirname(path), exist_ok=True)
-        self.db = sqlite3.connect(path, timeout=15)
-        self.db.row_factory = sqlite3.Row
-        self.db.execute("PRAGMA journal_mode=WAL")
-        self.db.executescript(SCHEMA)
-        self.touch()
+        self.db = connect(path or DB_PATH)
+        try:
+            self.db.executescript(HUB_SCHEMA)
+            self.touch()
+        except BaseException:
+            self.close()
+            raise
+
+    def close(self):
+        self.db.close()
 
     def touch(self):
         with self.db:
@@ -93,7 +63,7 @@ class Hub:
             tags = ",".join(tags)
         tags = ",".join(t.strip() for t in (tags or "").split(",") if t.strip())
         t = now()
-        with self.db:
+        with write_transaction(self.db):
             old = self.db.execute("SELECT * FROM notes WHERE key = ?", (key,)).fetchone()
             if old is None:
                 self.db.execute(
@@ -383,11 +353,9 @@ def main(argv=None):
         except (AttributeError, ValueError):
             pass
     if argv[:1] == ["chat"]:  # 多 agent 工作群（本地网页），实现在 chat.py
-        sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
         import chat
         return chat.main(argv[1:])
     if argv[:1] == ["setup"]:  # 扫描本机 agent 并接入中转站、安装 aihub 命令，实现在 onboard.py
-        sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
         import onboard
         return onboard.main(argv[1:])
     p = argparse.ArgumentParser(prog="aihub", description="本机不同 AI 之间的信息中转站（共享笔记 + 留言箱）")
@@ -429,27 +397,27 @@ def main(argv=None):
 
     args = p.parse_args(argv)
     try:
-        hub = Hub(args.agent)
-        cmd = args.cmd or "overview"
-        if cmd == "mcp":
-            serve_mcp(hub)
-        elif cmd == "overview":
-            print(fmt_overview(hub))
-        elif cmd == "save":
-            print(hub.note_save(args.key, read_text(args.content), args.tags, args.append))
-        elif cmd == "get":
-            print(fmt_note(hub.note_get(args.key)))
-        elif cmd == "search":
-            print(fmt_notes(hub.note_search(" ".join(args.query), args.tag, args.limit)))
-        elif cmd == "rm":
-            print(hub.note_delete(args.key))
-        elif cmd == "send":
-            print(hub.message_send(args.to, read_text(args.body)))
-        elif cmd == "inbox":
-            print(fmt_messages(hub.message_inbox(args.all, args.limit)))
-        elif cmd == "agents":
-            for a in hub.agents():
-                print("%s\t最后活动 %s" % (a["name"], a["last_seen"]))
+        with closing(Hub(args.agent)) as hub:
+            cmd = args.cmd or "overview"
+            if cmd == "mcp":
+                serve_mcp(hub)
+            elif cmd == "overview":
+                print(fmt_overview(hub))
+            elif cmd == "save":
+                print(hub.note_save(args.key, read_text(args.content), args.tags, args.append))
+            elif cmd == "get":
+                print(fmt_note(hub.note_get(args.key)))
+            elif cmd == "search":
+                print(fmt_notes(hub.note_search(" ".join(args.query), args.tag, args.limit)))
+            elif cmd == "rm":
+                print(hub.note_delete(args.key))
+            elif cmd == "send":
+                print(hub.message_send(args.to, read_text(args.body)))
+            elif cmd == "inbox":
+                print(fmt_messages(hub.message_inbox(args.all, args.limit)))
+            elif cmd == "agents":
+                for a in hub.agents():
+                    print("%s\t最后活动 %s" % (a["name"], a["last_seen"]))
     except HubError as e:
         print("出错：%s" % e, file=sys.stderr)
         return 1

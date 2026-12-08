@@ -10,3 +10,7 @@ hooks/mute
 .DS_Store
 node_modules/
 *.tgz
+.venv/
+.coverage
+.coverage.*
+*.egg-info/

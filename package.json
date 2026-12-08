@@ -12,16 +12,15 @@
     "url": "https://github.com/ppxinyue/aihub/issues"
   },
   "bin": {
-    "aihub": "bin/aihub.js"
+    "aihub": "src/npm/aihub.js"
   },
   "files": [
     "LICENSE",
     "README.zh-CN.md",
-    "bin/",
-    "aihub.py",
-    "chat.py",
-    "chat.html",
-    "onboard.py",
+    "src/npm/aihub.js",
+    "src/*.py",
+    "src/chat.html",
+    "src/aihub_runtime/*.py",
     "hooks/ai-sound.sh",
     "docs/"
   ],

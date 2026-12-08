@@ -42,7 +42,7 @@ Or try without installing globally: `npx aihub-chat chat`.
 
 ```bash
 git clone https://github.com/ppxinyue/aihub ~/.aihub
-python3 ~/.aihub/aihub.py setup   # Windows: py -3 $HOME\.aihub\aihub.py setup
+python3 ~/.aihub/src/aihub.py setup   # Windows: py -3 $HOME\.aihub\aihub.py setup
 aihub chat
 ```
 
@@ -105,6 +105,8 @@ aihub chat --stop && aihub setup --remove && npm uninstall -g aihub-chat && rm -
 
 ## More
 
+- [Development and CI](docs/development.md)
+
 - [Configuration & Troubleshooting (中文)](docs/configuration.md)
-- Windows support is implemented but not yet end-to-end tested on a Windows machine — issues welcome.
+- CI exercises the CLI and HTTP API on Windows with simulated agents.
 - License: [MIT](LICENSE)

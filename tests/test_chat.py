@@ -1,0 +1,168 @@
+import http.client
+import json
+import queue
+import tempfile
+import threading
+import unittest
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from urllib.parse import quote
+
+from aihub_runtime.chat_service import ChatService
+from aihub_runtime.http import Server
+
+
+class ChatTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory(prefix="aihub chat ")
+        self.addCleanup(temp.cleanup)
+        root = Path(temp.name)
+        fake = {"id": "codex", "label": "Codex", "bin": "fake-codex", "default": None,
+                "models": [{"id": "org/special", "name": "special"}], "free_model": True, "aliases": ["gpt"]}
+        self.started = queue.Queue()
+        self.finish = threading.Event()
+
+        def turn(agent, member, group, prompt, act, save_session, cancellation):
+            self.started.put((member, prompt))
+            if not member["session_id"]:
+                save_session("fake-%d" % member["id"])
+            if "wait-for-stop" in prompt:
+                cancellation.cancelled.wait(5)
+            else:
+                self.finish.wait(5)
+            return "fake answer", ""
+
+        self.service = ChatService(root / "test.db", str(root / "groups"), {"codex": fake}, run_turn=turn)
+        self.addCleanup(self.service.close)
+        self.addCleanup(self.finish.set)
+        self.group = self.service.create_group("workgroup", "", "standard")["id"]
+
+    def wait_idle(self, events, member_id):
+        while True:
+            event = json.loads(events.get(timeout=5))
+            if event["type"] == "member" and event["member"]["id"] == member_id and event["member"]["state"] == "idle":
+                if not self.service.sessions.status(member_id):
+                    return
+
+    def test_serial_turns_parallel_members_and_reply_resume(self):
+        with self.service.subscribe() as events:
+            user = self.service.send_user_message(self.group, "@gpt special do work @codex also", None)
+            first, second = self.started.get(timeout=5), self.started.get(timeout=5)
+            member = next(m for m in (first[0], second[0]) if m["name"] == "codex-1")
+            mid = member["id"]
+            self.assertEqual(member["model"], "org/special")
+            self.assertEqual(user["body"], "@codex-1 do work @codex-2 also")
+            with self.assertRaisesRegex(ValueError, "正在工作"):
+                self.service.rename_member(mid, "new-name")
+            queued = self.service.send_user_message(self.group, "@codex-1 second turn", None)
+            self.assertEqual(self.service.sessions.status(mid)["queued"], 1)
+            self.assertTrue(self.started.empty())
+            self.finish.set()
+            resumed, prompt = self.started.get(timeout=5)
+            self.assertEqual(resumed["id"], mid)
+            self.assertEqual(resumed["session_id"], "fake-%d" % mid)
+            self.assertIn("second turn", prompt)
+            self.wait_idle(events, mid)
+
+            agent_msg = next(m for m in self.service.group_detail(self.group)["messages"] if m["reply_to"] == queued["id"])
+            self.service.rename_member(mid, "reviewer")
+            reply = self.service.send_user_message(self.group, "follow up", agent_msg["id"])
+            resumed, prompt = self.started.get(timeout=5)
+            self.assertEqual(resumed["name"], "reviewer")
+            self.assertIn("follow up", prompt)
+            self.assertEqual(reply["reply_to"], agent_msg["id"])
+
+    def test_stop_clears_queue_and_next_turn_can_run(self):
+        with self.service.subscribe() as events:
+            first = self.service.send_user_message(self.group, "@codex wait-for-stop", None)
+            member, _ = self.started.get(timeout=5)
+            self.service.send_user_message(self.group, "@codex-1 discard me", None)
+            self.service.sessions.stop(member["id"])
+            self.wait_idle(events, member["id"])
+            messages = self.service.group_detail(self.group)["messages"]
+            self.assertEqual(len(messages), 3)
+            self.assertEqual((messages[-1]["body"], messages[-1]["reply_to"]), ("已停止 codex-1", first["id"]))
+            self.assertTrue(self.started.empty())
+            self.finish.set()
+            self.service.send_user_message(self.group, "@codex-1 next", None)
+            resumed, prompt = self.started.get(timeout=5)
+            self.assertEqual(resumed["id"], member["id"])
+            self.assertIn("next", prompt)
+
+    def test_concurrent_member_creation_and_group_delete(self):
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            messages = list(pool.map(lambda i: self.service.send_user_message(self.group, "@codex job %d" % i, None),
+                                     range(6)))
+        self.assertEqual(len({m["body"].split()[0] for m in messages}), 6)
+        self.service.delete_group(self.group)
+        self.finish.set()
+        self.service.sessions.close()
+        for table in ("gc_groups", "gc_members", "gc_messages"):
+            self.assertEqual(self.service.db.q("SELECT * FROM %s" % table), [])
+
+    def test_todo_history_and_settings_transaction(self):
+        todo = self.service.save_todo(None, {"text": " initial   task "})
+        self.service.save_todo(todo["id"], {"text": "updated", "done": True})
+        self.service.delete_todo(todo["id"])
+        self.assertEqual(self.service.list_todos(), [])
+        history = self.service.todo_history({"limit": ["4"]})
+        self.assertEqual([r["action"] for r in history["items"]], ["delete", "done", "edit", "add"])
+        self.assertEqual(history["items"][2]["old_text"], "initial task")
+        self.service.save_settings({"theme": "dark"})
+        with self.assertRaises(ValueError):
+            self.service.save_settings({"theme": "light", "oversize": "a" * 65536})
+        self.assertEqual(self.service.get_settings(), {"theme": "dark"})
+
+    def test_http_routes_upload_and_sse(self):
+        server = Server(("127.0.0.1", 0), self.service)
+        thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.02})
+        thread.start()
+
+        def close_server():
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=5)
+
+        self.addCleanup(close_server)
+        port = server.server_address[1]
+        client = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+        self.addCleanup(client.close)
+
+        def request(method, path, body=None, headers=None):
+            client.request(method, path, body, headers or {})
+            response = client.getresponse()
+            return response.status, response.headers, response.read()
+
+        self.assertIn(b"<html", request("GET", "/")[2])
+        state = json.loads(request("GET", "/api/state")[2])
+        self.assertEqual([g["id"] for g in state["groups"]], [self.group])
+        self.assertEqual(request("GET", "/api/state", headers={"Host": "other.invalid"})[0], 403)
+        self.assertEqual(request("POST", "/api/groups", b"{}")[0], 403)
+        self.assertEqual(request("POST", "/api/groups", b"[]", {"X-AIHub": "1"})[0], 400)
+
+        sse = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+        self.addCleanup(sse.close)
+        sse.request("GET", "/api/events")
+        with sse.getresponse() as stream:
+            self.assertEqual(stream.status, 200)
+            self.assertEqual(stream.fp.readline(), b": ok\n")
+            self.assertEqual(stream.fp.readline(), b"\n")
+            settings = json.dumps({"settings": {"onboarded": True}}).encode()
+            self.assertEqual(request("POST", "/api/settings", settings, {"X-AIHub": "1"})[0], 200)
+            self.assertEqual(json.loads(stream.fp.readline().split(b": ", 1)[1]), {"type": "settings"})
+
+        base = "/api/groups/%d" % self.group
+        upload_data = b"<svg>demo</svg>"
+        status, _, content = request("POST", base + "/upload?name=" + quote("图.svg"), upload_data, {"X-AIHub": "1"})
+        self.assertEqual(status, 200)
+        saved = json.loads(content)
+        status, headers, body = request("GET", base + "/files/" + quote(saved["file"]))
+        self.assertEqual((status, body), (200, upload_data))
+        self.assertEqual(headers["Content-Type"], "application/octet-stream")
+        self.assertIn("attachment", headers["Content-Disposition"])
+        data = json.dumps({"body": "search test", "attachments": [saved["file"]]}).encode()
+        self.assertEqual(request("POST", base + "/messages", data, {"X-AIHub": "1"})[0], 200)
+        history = json.loads(request("GET", "/api/history?q=search")[2])
+        self.assertEqual(history["items"][0]["attachments"][0]["name"], "图.svg")
+        self.assertEqual(request("POST", base + "/delete", b"{}", {"X-AIHub": "1"})[0], 200)
+        self.assertEqual(request("GET", base)[0], 400)

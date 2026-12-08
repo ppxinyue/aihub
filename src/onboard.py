@@ -2,7 +2,7 @@
 """aihub 的安装与接入：把 aihub 中转站注册到本机各个 agent，并安装 `aihub` 命令。
 
 被两处调用：
-  命令行  aihub setup            （安装脚本 install.sh / install.ps1 最后一步就是它）
+  命令行  aihub setup
   网页    工作群首次打开时的「接入」按钮（chat.py 的 /api/agents/<id>/link）
 每个 agent 的接入方式：
   claude  → `claude mcp add --scope user`（写进 ~/.claude.json）
@@ -18,10 +18,10 @@ import shutil
 import subprocess
 import sys
 
-HOME = os.path.expanduser("~")
-BASE = os.path.dirname(os.path.realpath(__file__))
-AIHUB_PY = os.path.join(BASE, "aihub.py")
-WINDOWS = os.name == "nt"
+from aihub_runtime.paths import BASE, DATA_DIR, HOME, WINDOWS
+
+AIHUB_PY = os.path.join(BASE, "src", "aihub.py")
+LEGACY_PY = os.path.join(BASE, "aihub.py")
 # agent 类型 → 它在中转站里的名字
 HUB_NAMES = {"claude": "claude-code", "codex": "codex", "dsh": "deepseek", "agy": "antigravity"}
 MARK_START, MARK_END = "<!-- aihub:start -->", "<!-- aihub:end -->"
@@ -54,7 +54,7 @@ def same_path(a, b):
 
 def points_here(args):
     """已有的注册是不是指向当前这份 aihub.py（代码目录搬过家的话就不是）。"""
-    return any(isinstance(a, str) and same_path(a, AIHUB_PY) for a in args or [])
+    return isinstance(args, (list, tuple)) and any(isinstance(a, str) and same_path(a, AIHUB_PY) for a in args or [])
 
 
 def read_text(path):
@@ -146,7 +146,8 @@ def hub_link(agent_id):
     if agent_id in ("claude", "agy"):
         path = claude_json() if agent_id == "claude" else agy_json()
         try:
-            entry = (load_json_file(path).get("mcpServers") or {}).get("aihub")
+            servers = load_json_file(path).get("mcpServers")
+            entry = servers.get("aihub") if isinstance(servers, dict) else None
         except SetupError as e:
             return False, str(e)
         if not isinstance(entry, dict):
@@ -296,21 +297,25 @@ def launcher_path():
     return os.path.join(launcher_dir(), "aihub.cmd" if WINDOWS else "aihub")
 
 
-def is_ours(path):
-    """这个 aihub 命令是不是指向当前这份代码（符号链接或我们写的包装脚本）。"""
-    if same_path(path, AIHUB_PY):
-        return True
+def launcher_target(path):
+    for target in (AIHUB_PY, LEGACY_PY):
+        if same_path(path, target):
+            return target
     try:
         with open(path, encoding="utf-8", errors="replace") as f:
             head = f.read(2000)
     except OSError:
-        return False
-    return AIHUB_PY in head
+        return None
+    return next((target for target in (AIHUB_PY, LEGACY_PY) if target in head), None)
+
+
+def is_ours(path):
+    return launcher_target(path) is not None
 
 
 def find_launcher():
     """找一个可用且指向这份代码的 aihub 命令，返回它的路径；没有返回 None。"""
-    if os.environ.get("AIHUB_VIA_NPM"):  # 用 npm install -g 装的：npm 已经提供了 aihub 命令（见 bin/aihub.js）
+    if os.environ.get("AIHUB_VIA_NPM"):  # 用 npm install -g 装的：npm 已经提供了 aihub 命令（见 src/npm/aihub.js）
         found = shutil.which("aihub")
         if found:
             return found
@@ -320,7 +325,8 @@ def find_launcher():
             continue
         seen.append(d)
         found = shutil.which("aihub", path=d)
-        if found and is_ours(found):
+        target = found and launcher_target(found)
+        if target and os.path.isfile(target):
             return found
     return None
 
@@ -433,11 +439,11 @@ def main(argv=None):
     p.add_argument("--remove", action="store_true", help="反向操作：把 aihub 从各 agent 的配置里拿掉，并删除 aihub 命令")
     args = p.parse_args(argv)
 
-    import chat  # 复用工作群的扫描逻辑
+    from aihub_runtime.agents import scan_agents
     only = [x.strip().lower() for x in args.only.split(",") if x.strip()]
     print("aihub 代码目录：%s\nPython：%s\n" % (BASE, python_exe()))
     print("① 扫描本机 agent …")
-    agents = chat.scan_agents()
+    agents = scan_agents()
     for a in agents.values():
         print("   ✓ %-18s %s" % (a["label"], a["bin"]))
     missing = [label for aid, label in (("claude", "Claude Code"), ("codex", "Codex"), ("agy", "Antigravity"),
@@ -455,7 +461,7 @@ def main(argv=None):
                 print("   %-18s 失败：%s" % (a["label"], e))
         if not args.no_launcher:
             print("\n③ aihub 命令：%s" % remove_launcher())
-        print("\n数据（笔记、留言、聊天记录）还在 %s，不需要的话请手动删除。" % os.path.join(BASE, "data"))
+        print("\n数据（笔记、留言、聊天记录）还在 %s，不需要的话请手动删除。" % DATA_DIR)
         return 0
 
     failed = 0

@@ -40,7 +40,7 @@ aihub chat
 
 ```bash
 git clone https://github.com/ppxinyue/aihub ~/.aihub
-python3 ~/.aihub/aihub.py setup   # Windows: py -3 $HOME\.aihub\aihub.py setup
+python3 ~/.aihub/src/aihub.py setup   # Windows: py -3 $HOME\.aihub\aihub.py setup
 aihub chat
 ```
 
@@ -103,6 +103,8 @@ aihub chat --stop && aihub setup --remove && npm uninstall -g aihub-chat && rm -
 
 ## 更多
 
+- [开发与 CI](docs/development.md)
+
 - [配置与常见问题](docs/configuration.md)
-- Windows 已做跨平台适配但尚未在真机完整验证，遇到问题欢迎提 issue。
+- CI 在 Windows 上使用模拟 Agent 验证 CLI 和 HTTP API。
 - 开源协议：[MIT](LICENSE)
