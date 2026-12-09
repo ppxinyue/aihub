@@ -34,7 +34,7 @@ Paste this prompt into any agent you already use:
 ```text
 Please install and start aihub (https://github.com/ppxinyue/aihub) on this machine:
 1. Check `node --version` and Python 3.8+ (`python3 --version` on macOS/Linux, `py -3 --version` on Windows). Stop and tell me if either is missing.
-2. Run `npm install -g aihub-chat`.
+2. Run `npm install -g aihub-chat@latest`.
 3. Run `aihub setup --yes` to scan installed agents and register aihub (backups are created automatically). Report the result for each agent.
 4. Run `aihub chat --detach` to start the web UI in the background and share the printed URL.
 5. Remind me to restart any already-open agent apps so they pick up aihub.
@@ -44,11 +44,11 @@ If any step fails, show me the exact error without working around it.
 ### Option 2: Run two commands
 
 ```bash
-npm install -g aihub-chat
+npm install -g aihub-chat@latest
 aihub chat
 ```
 
-Or try without installing globally: `npx aihub-chat chat`.
+Or try without installing globally: `npx aihub-chat@latest chat`.
 
 <details>
 <summary>No Node.js? Install with git</summary>

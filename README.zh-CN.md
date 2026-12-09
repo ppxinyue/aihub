@@ -32,7 +32,7 @@
 ```text
 请帮我在这台电脑上安装并启动 aihub（https://github.com/ppxinyue/aihub）：
 1. 检查 `node --version` 和 Python 3.8+（macOS/Linux 用 `python3 --version`，Windows 用 `py -3 --version`）；缺哪个就先停下来告诉我，不要自行安装。
-2. 运行 `npm install -g aihub-chat`。
+2. 运行 `npm install -g aihub-chat@latest`。
 3. 运行 `aihub setup --yes` 扫描并接入本机已安装的 agent（改动前自动备份），把每个 agent 的结果告诉我。
 4. 运行 `aihub chat --detach` 后台启动网页服务并把访问地址告诉我。
 5. 提醒我重启已经打开的 agent 应用以加载 aihub。
@@ -42,11 +42,11 @@
 ### 方式二：自己敲两行
 
 ```bash
-npm install -g aihub-chat
+npm install -g aihub-chat@latest
 aihub chat
 ```
 
-只想临时试用：`npx aihub-chat chat`。
+只想临时试用：`npx aihub-chat@latest chat`。
 
 <details>
 <summary>没有 Node.js？用 git 安装</summary>
