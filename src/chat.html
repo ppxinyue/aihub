@@ -1232,18 +1232,20 @@ dialog .btns { display: flex; justify-content: flex-end; gap: 8px; margin-top: 6
 .tlog-act.add { color: var(--accent); } .tlog-act.done { color: #16a34a; } .tlog-act.delete { color: var(--warn, #d9480f); }
 .tlog-body { overflow-wrap: anywhere; user-select: text; }
 .tlog-body s { color: var(--muted); }
-#histDlg.cal-mode { width: min(760px, calc(100vw - 40px)); }
-.cal-head { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; }
+#histDlg.cal-mode { width: min(980px, calc(100vw - 40px)); }
+.cal-wrap { display: grid; grid-template-columns: minmax(0, 1fr) 290px; gap: 14px; align-items: stretch; }
+.cal-main { min-width: 0; }
+.cal-head { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
 .cal-nav { display: inline-flex; align-items: center; gap: 4px; }
 .cal-nav button { height: 28px; min-width: 28px; padding: 0 8px; border-radius: 8px; border: 1px solid var(--line); background: var(--panel); color: var(--text-2); font-size: 12.5px; font-weight: 540; display: inline-flex; align-items: center; justify-content: center; transition: background .15s, border-color .15s, color .15s; }
 .cal-nav button:hover { background: var(--soft); border-color: var(--line-strong); color: var(--text); }
 .cal-title { font-size: 15px; font-weight: 640; letter-spacing: -.01em; color: var(--text); min-width: 96px; text-align: center; font-variant-numeric: tabular-nums; }
 .cal-stat { margin-left: auto; font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
 .cal-stat b { color: #16a34a; font-weight: 640; }
-.cal-wk { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 5px; margin-bottom: 5px; }
+.cal-wk { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 5px; margin-bottom: 4px; }
 .cal-wk span { text-align: center; font-size: 11px; font-weight: 600; color: var(--faint); padding: 2px 0; }
 .cal-grid { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 5px; }
-.cal-day { min-height: 70px; padding: 5px 6px; border-radius: 10px; border: 1px solid var(--line); background: var(--panel); display: flex; flex-direction: column; gap: 3px; cursor: pointer; text-align: left; transition: border-color .15s, background .15s, box-shadow .15s; min-width: 0; }
+.cal-day { min-height: 64px; padding: 5px 6px; border-radius: 10px; border: 1px solid var(--line); background: var(--panel); display: flex; flex-direction: column; gap: 2px; cursor: pointer; text-align: left; transition: border-color .15s, background .15s, box-shadow .15s; min-width: 0; }
 .cal-day:hover { border-color: var(--line-strong); background: var(--soft); }
 .cal-day.out { opacity: .28; pointer-events: none; background: transparent; border-color: transparent; }
 .cal-day.has.l1 { background: color-mix(in srgb, #16a34a 7%, var(--panel)); border-color: color-mix(in srgb, #16a34a 20%, var(--line)); }
@@ -1256,17 +1258,28 @@ dialog .btns { display: flex; justify-content: flex-end; gap: 8px; margin-top: 6
 .cal-cnt { font-size: 10.5px; font-weight: 640; color: #16a34a; background: color-mix(in srgb, #16a34a 14%, transparent); padding: 0 5px; border-radius: 99px; font-variant-numeric: tabular-nums; line-height: 1.5; }
 .cal-chips { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
 .cal-chip { font-size: 10.5px; line-height: 1.35; color: var(--text-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; padding: 0 3px; border-radius: 4px; background: color-mix(in srgb, var(--panel-solid) 78%, transparent); }
-.cal-more { font-size: 10px; color: var(--muted); padding-left: 2px; }
-.cal-detail { margin-top: 12px; padding: 11px 14px; border-radius: 12px; border: 1px solid var(--line); background: var(--panel); }
-.cal-detail-h { display: flex; align-items: center; justify-content: space-between; font-size: 12.5px; font-weight: 620; color: var(--text); margin-bottom: 8px; padding-bottom: 6px; border-bottom: 1px solid var(--line); font-variant-numeric: tabular-nums; }
-.cal-detail-h span { font-weight: 500; color: var(--muted); font-size: 12px; }
-.cal-items { display: flex; flex-direction: column; gap: 6px; }
-.cal-item { display: flex; align-items: baseline; gap: 8px; font-size: 13px; color: var(--text); user-select: text; }
+.cal-more { font-size: 10px; color: var(--accent); font-weight: 560; padding-left: 2px; }
+.cal-detail { padding: 12px 14px; border-radius: 14px; border: 1px solid var(--line); background: var(--panel); display: flex; flex-direction: column; min-height: 0; max-height: 440px; animation: calFade .16s ease; }
+@keyframes calFade { from { opacity: .6; transform: translateY(2px); } to { opacity: 1; transform: none; } }
+.cal-detail-h { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 13px; font-weight: 640; color: var(--text); margin-bottom: 10px; padding-bottom: 8px; border-bottom: 1px solid var(--line); font-variant-numeric: tabular-nums; flex: none; }
+.cal-detail-sub { font-size: 11.5px; font-weight: 500; color: var(--muted); margin-top: 1px; }
+.cal-scope { display: inline-flex; gap: 2px; padding: 2px; border-radius: 8px; background: var(--soft); flex: none; }
+.cal-scope button { padding: 3px 8px; border-radius: 6px; font-size: 11.5px; font-weight: 540; color: var(--muted); }
+.cal-scope button.on { background: var(--panel-solid); color: var(--text); box-shadow: var(--shadow-xs); }
+.cal-items { display: flex; flex-direction: column; gap: 7px; overflow-y: auto; flex: 1; min-height: 0; padding-right: 2px; }
+.cal-item { display: flex; flex-direction: column; gap: 3px; padding: 8px 10px; border-radius: 10px; border: 1px solid var(--line); background: var(--panel-solid); font-size: 13px; color: var(--text); user-select: text; }
+.cal-item-top { display: flex; align-items: center; gap: 6px; }
 .cal-check { color: #16a34a; font-weight: 700; font-size: 12px; flex: none; }
-.cal-time { font-family: var(--font-mono); font-size: 11.5px; color: var(--muted); background: var(--soft); padding: 1px 6px; border-radius: 6px; flex: none; font-variant-numeric: tabular-nums; }
-.cal-text { flex: 1; min-width: 0; overflow-wrap: anywhere; line-height: 1.45; }
+.cal-time { font-family: var(--font-mono); font-size: 11px; color: var(--muted); background: var(--soft); padding: 1px 6px; border-radius: 6px; flex: none; font-variant-numeric: tabular-nums; }
+.cal-text { overflow-wrap: anywhere; white-space: pre-wrap; line-height: 1.5; }
 .cal-text mark { background: color-mix(in srgb, var(--accent) 22%, transparent); color: inherit; border-radius: 3px; padding: 0 1px; }
-.cal-empty { font-size: 12.5px; color: var(--faint); padding: 6px 0; text-align: center; }
+.cal-grp-day { font-size: 11.5px; font-weight: 620; color: var(--muted); padding: 4px 2px 1px; font-variant-numeric: tabular-nums; }
+.cal-grp-day:first-child { padding-top: 0; }
+.cal-empty { font-size: 12.5px; color: var(--faint); padding: 28px 6px; text-align: center; }
+@media (max-width: 780px) {
+  .cal-wrap { grid-template-columns: 1fr; }
+  .cal-detail { max-height: none; }
+}
 .agc { border: 1px solid var(--line); border-radius: 14px; padding: 12px 14px; margin-bottom: 10px; }
 .agc-top { display: flex; align-items: center; gap: 9px; font-weight: 620; font-size: 14px; }
 .ob-lead { font-size: 13px; color: var(--text-2); line-height: 1.65; margin: -8px 0 14px; }
@@ -2469,11 +2482,15 @@ function shiftMonth(ym, delta) {
   return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}`;
 }
 const WK_NAMES = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
-const CAL = { month: localToday().slice(0, 7), days: {}, total: 0, selected: localToday() };
+const CAL = { month: localToday().slice(0, 7), days: {}, total: 0, selected: localToday(), scope: 'day' };
 function markQ(text) {
   let html = esc(text);
   if (HIST.q) for (const w of HIST.q.split(/\s+/).filter(Boolean)) html = html.replace(new RegExp(esc(w).replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'gi'), x => `<mark>${x}</mark>`);
   return html;
+}
+function calItemHtml(it) {
+  const stamp = (it.completed_at || '').slice(11, 19) || it.time || '--:--';
+  return `<div class="cal-item"><div class="cal-item-top"><span class="cal-check">✓</span><span class="cal-time">${esc(stamp)}</span></div><div class="cal-text">${markQ(it.text)}</div></div>`;
 }
 function renderTodoCalendar() {
   const [y, m] = CAL.month.split('-').map(Number);
@@ -2487,7 +2504,7 @@ function renderTodoCalendar() {
     const lvl = list.length >= 4 ? 'l3' : list.length >= 2 ? 'l2' : list.length ? 'l1' : '';
     const chips = list.slice(0, 2).map(it => `<div class="cal-chip" title="${esc(it.time + ' ' + it.text)}">${esc(it.text)}</div>`).join('')
       + (list.length > 2 ? `<div class="cal-more">+${list.length - 2} 项</div>` : '');
-    cells.push(`<button type="button" class="cal-day ${list.length ? 'has ' + lvl : ''} ${key === today ? 'today' : ''} ${key === CAL.selected ? 'sel' : ''}" data-cal-day="${key}">
+    cells.push(`<button type="button" class="cal-day ${list.length ? 'has ' + lvl : ''} ${key === today ? 'today' : ''} ${CAL.scope === 'day' && key === CAL.selected ? 'sel' : ''}" data-cal-day="${key}">
       <div class="cal-top"><span class="cal-num">${d}</span>${list.length ? `<span class="cal-cnt">${list.length}</span>` : ''}</div>
       ${chips ? `<div class="cal-chips">${chips}</div>` : ''}</button>`);
   }
@@ -2496,16 +2513,41 @@ function renderTodoCalendar() {
   const sel = CAL.selected || `${CAL.month}-01`, selList = CAL.days[sel] || [];
   const [sy, sm, sd] = sel.split('-').map(Number);
   const wk = WK_NAMES[new Date(sy, sm - 1, sd).getDay()];
-  const detail = selList.length
-    ? `<div class="cal-items">${selList.map(it => `<div class="cal-item"><span class="cal-check">✓</span><span class="cal-time">${esc(it.time || '--:--')}</span><span class="cal-text">${markQ(it.text)}</span></div>`).join('')}</div>`
-    : `<div class="cal-empty">${HIST.q ? '这一天没有匹配的已完成待办' : '这一天没有已完成的待办'}</div>`;
-  $('hList').innerHTML = `<div class="cal-head">
-      <div class="cal-nav"><button type="button" data-cal-nav="prev" title="上个月">‹</button><span class="cal-title">${y}年 ${m}月</span><button type="button" data-cal-nav="next" title="下个月">›</button><button type="button" data-cal-nav="today">本月</button></div>
-      <div class="cal-stat">本月完成 <b>${CAL.total}</b> 项 · 活跃 <b>${activeDays}</b> 天</div>
+  let detailTitle = '', detailSub = '', detailBody = '';
+  if (CAL.scope === 'month') {
+    detailTitle = `${y}年 ${m}月全部`;
+    detailSub = `共完成 ${CAL.total} 项 · 活跃 ${activeDays} 天`;
+    const keys = Object.keys(CAL.days).sort().reverse();
+    detailBody = keys.length
+      ? `<div class="cal-items">${keys.map(k => {
+          const [ky, km, kd] = k.split('-').map(Number);
+          const kwk = WK_NAMES[new Date(ky, km - 1, kd).getDay()];
+          return `<div class="cal-grp-day">${km}月${kd}日 ${kwk}（${CAL.days[k].length}）</div>` + CAL.days[k].map(calItemHtml).join('');
+        }).join('')}</div>`
+      : `<div class="cal-empty">${HIST.q ? '本月没有匹配的已完成待办' : '本月还没有已完成的待办'}</div>`;
+  } else {
+    detailTitle = `${sm}月${sd}日 ${wk}`;
+    detailSub = `${sel} · 完成 ${selList.length} 项`;
+    detailBody = selList.length
+      ? `<div class="cal-items">${selList.map(calItemHtml).join('')}</div>`
+      : `<div class="cal-empty">${HIST.q ? '这一天没有匹配的已完成待办' : '这一天没有已完成的待办'}</div>`;
+  }
+  $('hList').innerHTML = `<div class="cal-wrap">
+    <div class="cal-main">
+      <div class="cal-head">
+        <div class="cal-nav"><button type="button" data-cal-nav="prev" title="上个月">‹</button><span class="cal-title">${y}年 ${m}月</span><button type="button" data-cal-nav="next" title="下个月">›</button><button type="button" data-cal-nav="today">本月</button></div>
+        <div class="cal-stat">本月完成 <b>${CAL.total}</b> 项 · 活跃 <b>${activeDays}</b> 天</div>
+      </div>
+      <div class="cal-wk"><span>一</span><span>二</span><span>三</span><span>四</span><span>五</span><span>六</span><span>日</span></div>
+      <div class="cal-grid">${cells.join('')}</div>
     </div>
-    <div class="cal-wk"><span>一</span><span>二</span><span>三</span><span>四</span><span>五</span><span>六</span><span>日</span></div>
-    <div class="cal-grid">${cells.join('')}</div>
-    <div class="cal-detail"><div class="cal-detail-h">${esc(sel)} ${wk}<span>完成 ${selList.length} 项</span></div>${detail}</div>`;
+    <div class="cal-detail" id="calDetail">
+      <div class="cal-detail-h">
+        <div><div>${esc(detailTitle)}</div><div class="cal-detail-sub">${esc(detailSub)}</div></div>
+        <div class="cal-scope"><button type="button" data-cal-scope="day" class="${CAL.scope === 'day' ? 'on' : ''}">当天</button><button type="button" data-cal-scope="month" class="${CAL.scope === 'month' ? 'on' : ''}">全月</button></div>
+      </div>
+      ${detailBody}
+    </div></div>`;
 }
 async function loadTodoCalendar(keepSelected) {
   HIST.q = $('hQ').value.trim();
@@ -2705,8 +2747,14 @@ $('hList').onclick = async e => {
     else { CAL.month = localToday().slice(0, 7); CAL.selected = localToday(); }
     return loadTodoCalendar(false);
   }
+  const scopeBtn = e.target.closest('[data-cal-scope]');
+  if (scopeBtn) { CAL.scope = scopeBtn.dataset.calScope; renderTodoCalendar(); return; }
   const dayBtn = e.target.closest('[data-cal-day]');
-  if (dayBtn) { CAL.selected = dayBtn.dataset.calDay; renderTodoCalendar(); return; }
+  if (dayBtn) {
+    CAL.selected = dayBtn.dataset.calDay; CAL.scope = 'day'; renderTodoCalendar();
+    if (window.innerWidth <= 780) { const det = $('calDetail'); if (det) det.scrollIntoView({ behavior: 'smooth', block: 'nearest' }); }
+    return;
+  }
   const hit = e.target.closest('[data-hit]');
   if (!hit) return;
   const gid = +hit.dataset.hit, mid = hit.dataset.mid;
