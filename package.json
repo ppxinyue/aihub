@@ -1,6 +1,6 @@
 {
   "name": "aihub-chat",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "A local hub for the AI coding agents on your machine (Claude Code, Codex, Antigravity): shared notes + mailbox over MCP, and a group-chat web UI to hand out work with @mentions.",
   "license": "MIT",
   "repository": {
