@@ -922,26 +922,85 @@ main::before {
 .sys span { display: inline-block; color: var(--faint); font-size: 12px; padding: 2px 10px; border-radius: 99px; }
 .sys.err span { color: var(--warn); background: var(--warn-soft); }
 
-/* ─── 工作中状态：克制三点微轨道 ─── */
+/* ─── 工作中状态：回复锚点 + 耗时 + 过程轨迹 + 实时流式正文 ─── */
 .working .bubble {
   position: relative;
   overflow: hidden;
   background: var(--panel-solid);
-  border-color: color-mix(in srgb, var(--ag, var(--accent)) 22%, var(--line));
-  color: var(--muted);
+  border-color: color-mix(in srgb, var(--ag, var(--accent)) 24%, var(--line));
+  color: var(--text);
   display: flex;
-  gap: 12px;
-  align-items: flex-start;
-  padding: 10px 15px;
+  flex-direction: column;
+  gap: 8px;
+  padding: 11px 15px;
   box-shadow: var(--shadow-xs);
 }
+.work-clock {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--muted);
+  background: var(--soft);
+  padding: 1px 7px;
+  border-radius: 99px;
+  font-variant-numeric: tabular-nums;
+}
+.work-clock b { color: var(--ag, var(--accent)); font-weight: 620; font-size: 11px; }
+.work-reply { margin-bottom: 0; }
+.work-bar { display: flex; gap: 10px; align-items: flex-start; color: var(--muted); }
+.working .act-text { flex: 1; min-width: 0; font-family: var(--font-mono); font-size: 12px; line-height: 1.55; overflow-wrap: anywhere; }
+.work-trace-btn {
+  flex: none;
+  font-size: 11px;
+  font-weight: 560;
+  color: var(--muted);
+  background: var(--soft);
+  padding: 2px 8px;
+  border-radius: 99px;
+  transition: background .15s, color .15s;
+}
+.work-trace-btn:hover { background: var(--soft-hover); color: var(--text); }
+.work-trace {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 7px 9px;
+  border-radius: 9px;
+  background: var(--code);
+  border: 1px solid var(--line);
+  max-height: 170px;
+  overflow-y: auto;
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  color: var(--muted);
+}
+.wt-row { display: flex; gap: 8px; align-items: baseline; line-height: 1.45; }
+.wt-t { color: var(--faint); flex: none; font-variant-numeric: tabular-nums; }
+.wt-s { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.work-stream {
+  padding-top: 8px;
+  border-top: 1px dashed var(--line);
+  color: var(--text);
+}
+.stream-caret {
+  display: inline-block;
+  width: 2px;
+  height: 1em;
+  margin-left: 2px;
+  vertical-align: -2px;
+  background: var(--ag, var(--accent));
+  border-radius: 1px;
+  animation: caretBlink 1s steps(1) infinite;
+}
+@keyframes caretBlink { 50% { opacity: 0; } }
 @keyframes shimmerLine {
   0% { left: -50%; opacity: 0; }
   20% { opacity: 1; }
   80% { opacity: 1; }
   100% { left: 100%; opacity: 0; }
 }
-.working .act-text { font-family: var(--font-mono); font-size: 12px; line-height: 1.55; overflow-wrap: anywhere; }
 .orbit {
   width: 16px;
   height: 16px;
@@ -1990,11 +2049,29 @@ function resumeCmd(m) {
   if (m.agent === 'agy') return `cd "${S.group.cwd}" && agy --conversation ${m.session_id}`;
   return m.session_id;
 }
+function fmtElapsed(ts) {
+  if (!ts) return '';
+  const s = Math.max(0, Math.floor(Date.now() / 1000 - ts));
+  const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), sec = s % 60;
+  return h ? `${h}:${pad2(m)}:${pad2(sec)}` : `${pad2(m)}:${pad2(sec)}`;
+}
+let workClockTimer = 0;
+function syncWorkClockTimer() {
+  const has = S.members.some(m => m.state === 'running' && m.started_ts);
+  if (has && !workClockTimer) {
+    workClockTimer = setInterval(() => {
+      document.querySelectorAll('[data-since]').forEach(el => { el.textContent = fmtElapsed(+el.dataset.since); });
+    }, 1000);
+  } else if (!has && workClockTimer) {
+    clearInterval(workClockTimer); workClockTimer = 0;
+  }
+}
+const WORK_TRACE_OPEN = new Set();
 function renderMembers() {
   $('mCount').textContent = S.members.length ? `(${S.members.length})` : '(0)';
   $('members').innerHTML = S.members.length
     ? S.members.map(m => `<div class="mem ${brandOf(m.agent, m.model) || m.agent} ${m.state === 'running' ? 'is-run' : ''}" data-mid="${m.id}" data-agent="${m.agent}">
-      <div class="l1">${modelIco(m.agent, 'md', m.model)}<div class="m-info"><div class="m-name-row"><span>${esc(m.name)}</span>${m.state === 'running' ? '<span class="pill run">工作中</span>' : m.state === 'queued' ? '<span class="pill">排队</span>' : ''}</div><small title="${esc(modelName(m))}">${esc(modelName(m))}</small></div></div>
+      <div class="l1">${modelIco(m.agent, 'md', m.model)}<div class="m-info"><div class="m-name-row"><span>${esc(m.name)}</span>${m.state === 'running' ? `<span class="pill run">工作中${m.started_ts ? ` <span data-since="${m.started_ts}">${fmtElapsed(m.started_ts)}</span>` : ''}</span>` : m.state === 'queued' ? '<span class="pill">排队</span>' : ''}</div><small title="${esc(modelName(m))}">${esc(modelName(m))}</small></div></div>
       <div class="ops"><button data-at="${esc(m.name)}">@ 提及</button><button data-rename="${m.id}">改名</button>${m.session_id ? `<button data-copy="${esc(resumeCmd(m))}">复制会话</button>` : ''}${m.state !== 'idle' ? `<button class="stop-btn" data-stop="${m.id}">停止</button>` : ''}</div></div>`).join('')
     : '<div class="members-empty">群内还没有成员<br>输入 @ 选择一位 agent 加入</div>';
   renderWorking();
@@ -2031,13 +2108,35 @@ function renderMessages() {
 function renderWorking() {
   const el = $('working'); if (!el) return;
   const stick = nearBottom();
-  el.innerHTML = S.members.filter(m => m.state === 'running').map(m => {
+  const running = S.members.filter(m => m.state === 'running');
+  const activeIds = new Set(running.map(m => m.id));
+  for (const id of [...WORK_TRACE_OPEN]) if (!activeIds.has(id)) WORK_TRACE_OPEN.delete(id);
+  el.innerHTML = running.map(m => {
     const brand = brandOf(m.agent, m.model) || m.agent;
+    const q = m.trigger_id && S.messages.find(x => x.id === m.trigger_id);
+    const replyBar = q
+      ? `<div class="quote work-reply" data-jump="${q.id}"><b>回复 ${esc(q.sender === 'user' ? '我' : q.sender)} #${q.id}</b>${esc(preview(q).slice(0, 140))}</div>`
+      : (m.trigger_id ? `<div class="quote work-reply" data-jump="${m.trigger_id}"><b>回复消息 #${m.trigger_id}</b></div>` : '');
+    const startClock = m.started_ts
+      ? `<span class="work-clock" title="开始于 ${esc(m.started_at || '')}">${esc((m.started_at || '').slice(11, 19))} 开始 · <b data-since="${m.started_ts}">${fmtElapsed(m.started_ts)}</b></span>`
+      : '';
+    const trace = Array.isArray(m.trace) ? m.trace : [];
+    const open = WORK_TRACE_OPEN.has(m.id);
+    const traceBtn = trace.length > 1
+      ? `<button type="button" class="work-trace-btn" data-trace-toggle="${m.id}">${open ? '收起过程 ▴' : `过程 ${trace.length} 步 ▾`}</button>`
+      : '';
+    const traceList = open && trace.length > 1
+      ? `<div class="work-trace">${trace.map(s => `<div class="wt-row"><span class="wt-t">${esc(s.t || '')}</span><span class="wt-s">${esc(s.text || '')}</span></div>`).join('')}</div>`
+      : '';
+    const stream = m.stream_text
+      ? `<div class="body work-stream">${md(m.stream_text)}<span class="stream-caret" aria-hidden="true"></span></div>`
+      : '';
     return `<div class="msg working ${brand}" data-mid="${m.id}">
     <div class="av ${brand}">${brandSvg(m.agent, m.model, m.name.slice(0, 2).toUpperCase())}</div>
-    <div class="col"><div class="meta"><b>${esc(m.name)}</b><span class="model-tag">${esc(modelName(m))}</span><span class="acts"><button data-stop="${m.id}">停止</button></span></div>
-    <div class="bubble"><span class="orbit" aria-hidden="true"><i></i><i></i><i></i></span><span class="act-text">${esc(m.activity || '思考中…')}</span></div></div></div>`;
+    <div class="col"><div class="meta"><b>${esc(m.name)}</b><span class="model-tag">${esc(modelName(m))}</span>${startClock}<span class="acts"><button data-stop="${m.id}">停止</button></span></div>
+    <div class="bubble">${replyBar}<div class="work-bar"><span class="orbit" aria-hidden="true"><i></i><i></i><i></i></span><span class="act-text">${esc(m.activity || '思考中…')}</span>${traceBtn}</div>${traceList}${stream}</div></div></div>`;
   }).join('');
+  syncWorkClockTimer();
   if (stick) toBottom();
 }
 function renderHeader() {
@@ -2874,6 +2973,13 @@ function applyMsgFold() {
 document.body.addEventListener('click', async e => {
   const unfold = e.target.closest('[data-unfold]');
   if (unfold) { const msg = unfold.closest('.msg'); msg.dataset.unfolded = '1'; applyMsgFold(); return; }
+  const traceToggle = e.target.closest('[data-trace-toggle]');
+  if (traceToggle) {
+    const id = +traceToggle.dataset.traceToggle;
+    if (WORK_TRACE_OPEN.has(id)) WORK_TRACE_OPEN.delete(id); else WORK_TRACE_OPEN.add(id);
+    renderWorking();
+    return;
+  }
   const el = e.target.closest('[data-reply],[data-copymsg],[data-copy],[data-copycode],[data-at],[data-rename],[data-stop],[data-jump],[data-new],[data-theme-set],[data-rmatt],[data-pick]');
   if (!el) return;
   const d = el.dataset;

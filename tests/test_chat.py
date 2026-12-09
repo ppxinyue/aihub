@@ -194,3 +194,37 @@ class ChatTests(unittest.TestCase):
                 self.assertEqual(server.server_port, server.server_address[1])
             finally:
                 server.server_close()
+
+    def test_working_status_exposes_trigger_start_time_trace_and_stream(self):
+        stream_ready = threading.Event()
+        release = threading.Event()
+
+        def streaming_turn(agent, member, group, prompt, act, save_session, cancellation, on_stream=None):
+            act("🔧 Read demo.py")
+            if on_stream:
+                on_stream("partial output")
+            stream_ready.set()
+            release.wait(5)
+            return "final output", ""
+
+        with tempfile.TemporaryDirectory(prefix="aihub stream ") as directory:
+            root = Path(directory)
+            fake = {"id": "codex", "label": "Codex", "bin": "fake-codex", "default": None,
+                    "models": [], "free_model": True, "aliases": []}
+            svc = ChatService(root / "test.db", str(root / "groups"), {"codex": fake}, run_turn=streaming_turn)
+            try:
+                gid = svc.create_group("stream-group", "", "standard")["id"]
+                msg = svc.send_user_message(gid, "@codex explain this", None)
+                self.assertTrue(stream_ready.wait(5))
+                detail = svc.group_detail(gid)
+                member = detail["members"][0]
+                self.assertEqual(member["state"], "running")
+                self.assertEqual(member["trigger_id"], msg["id"])
+                self.assertTrue(member["started_at"])
+                self.assertIsInstance(member["started_ts"], float)
+                self.assertEqual(member["stream_text"], "partial output")
+                self.assertTrue(any("Read demo.py" in s["text"] for s in member["trace"]))
+                release.set()
+            finally:
+                release.set()
+                svc.close()

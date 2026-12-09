@@ -1,16 +1,27 @@
 """Schedule turns serially per member and concurrently across members."""
+import inspect
 import logging
 import os
 import threading
+import time
 from collections import deque
 
 from .agents import TurnCancellation
+from .paths import now
+
+MAX_STREAM_CHARS = 60000
+MAX_TRACE_ITEMS = 30
+STREAM_PUSH_INTERVAL = 0.12
 
 
 class Sessions:
     def __init__(self, service, run_turn):
         self.service = service
         self.run_turn = run_turn
+        try:
+            self._supports_stream = "on_stream" in inspect.signature(run_turn).parameters
+        except (TypeError, ValueError):
+            self._supports_stream = False
         self._lock = threading.Lock()
         self._workers = {}
         self._closing = False
@@ -20,8 +31,16 @@ class Sessions:
             worker = self._workers.get(member_id)
             if not worker or (worker.turn is None and not worker.jobs):
                 return {}
-            return {"state": "running" if worker.turn else "queued",
-                    "queued": len(worker.jobs), "activity": worker.activity}
+            return {
+                "state": "running" if worker.turn else "queued",
+                "queued": len(worker.jobs),
+                "activity": worker.activity,
+                "trigger_id": worker.trigger_id,
+                "started_at": worker.started_at,
+                "started_ts": worker.started_ts,
+                "stream_text": worker.stream_text,
+                "trace": list(worker.trace),
+            }
 
     def submit(self, member_id, prompt, trigger_id):
         with self._lock:
@@ -64,6 +83,13 @@ class Worker(threading.Thread):
         self.jobs = deque()
         self.turn = None
         self.activity = ""
+        self.trigger_id = None
+        self.started_at = ""
+        self.started_ts = None
+        self.stream_text = ""
+        self.trace = []
+        self._last_push = 0.0
+        self._flush_timer = None
 
     def request_stop(self):
         """Clear pending work and mark the current turn while holding the scheduler lock."""
@@ -72,15 +98,60 @@ class Worker(threading.Thread):
             self.turn.cancelled.set()
         return self.turn
 
-    def set_activity(self, activity):
+    def _cancel_flush(self):
+        timer = self._flush_timer
+        self._flush_timer = None
+        if timer:
+            timer.cancel()
+
+    def _flush_stream(self):
         with self.sessions._lock:
-            self.activity = activity
+            self._flush_timer = None
+            if self.turn is None:
+                return
+            self._last_push = time.monotonic()
         self.service.push_member(self.member_id)
+
+    def set_activity(self, activity):
+        text = str(activity or "")
+        with self.sessions._lock:
+            self.activity = text
+            if text and (not self.trace or self.trace[-1]["text"] != text):
+                self.trace.append({"t": now()[11:19], "text": text})
+                if len(self.trace) > MAX_TRACE_ITEMS:
+                    self.trace = self.trace[-MAX_TRACE_ITEMS:]
+            self._cancel_flush()
+            self._last_push = time.monotonic()
+        self.service.push_member(self.member_id)
+
+    def set_stream(self, text):
+        clipped = str(text or "")
+        if len(clipped) > MAX_STREAM_CHARS:
+            clipped = "…（前文已折叠）\n\n" + clipped[-MAX_STREAM_CHARS:]
+        push_now = False
+        with self.sessions._lock:
+            if clipped == self.stream_text:
+                return
+            self.stream_text = clipped
+            elapsed = time.monotonic() - self._last_push
+            if elapsed >= STREAM_PUSH_INTERVAL:
+                self._cancel_flush()
+                self._last_push = time.monotonic()
+                push_now = True
+            elif self._flush_timer is None:
+                delay = max(0.02, STREAM_PUSH_INTERVAL - elapsed)
+                timer = threading.Timer(delay, self._flush_stream)
+                timer.daemon = True
+                self._flush_timer = timer
+                timer.start()
+        if push_now:
+            self.service.push_member(self.member_id)
 
     def run(self):
         while True:
             with self.sessions._lock:
                 if not self.jobs:
+                    self._cancel_flush()
                     try:
                         self.service.push_member(self.member_id, status={})
                     finally:
@@ -88,7 +159,13 @@ class Worker(threading.Thread):
                     return
                 prompt, trigger_id = self.jobs.popleft()
                 self.turn = TurnCancellation()
+                self.trigger_id = trigger_id
+                self.started_at = now()
+                self.started_ts = time.time()
+                self.stream_text = ""
                 self.activity = "启动中…"
+                self.trace = [{"t": self.started_at[11:19], "text": "启动中…"}]
+                self._last_push = time.monotonic()
             try:
                 self.service.push_member(self.member_id)
                 self.run_one(prompt, trigger_id)
@@ -96,8 +173,14 @@ class Worker(threading.Thread):
                 logging.exception("Unhandled turn failure for member %s", self.member_id)
             finally:
                 with self.sessions._lock:
+                    self._cancel_flush()
                     self.turn = None
+                    self.trigger_id = None
+                    self.started_at = ""
+                    self.started_ts = None
+                    self.stream_text = ""
                     self.activity = ""
+                    self.trace = []
 
     def run_one(self, prompt, trigger_id):
         member = self.service.get_member(self.member_id)
@@ -118,7 +201,13 @@ class Worker(threading.Thread):
             if not agent:
                 raise RuntimeError("本机找不到 %s，请重新扫描" % member["agent"])
             os.makedirs(group["cwd"], exist_ok=True)
-            text, error = self.sessions.run_turn(agent, member, group, prompt, self.set_activity, save_session, self.turn)
+            if self.sessions._supports_stream:
+                text, error = self.sessions.run_turn(
+                    agent, member, group, prompt, self.set_activity, save_session, self.turn,
+                    on_stream=self.set_stream,
+                )
+            else:
+                text, error = self.sessions.run_turn(agent, member, group, prompt, self.set_activity, save_session, self.turn)
         except Exception as exc:
             if self.turn.cancelled.is_set():
                 post("system", "system", "已停止 %s" % member["name"])

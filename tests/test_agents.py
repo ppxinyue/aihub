@@ -165,3 +165,26 @@ for line in sys.stdin:
                                              lambda sid: member.update(session_id=sid), agents.TurnCancellation())
                 self.assertEqual(result, ("answer", ""))
                 self.assertEqual(member["session_id"], "session-1")
+
+    def test_handle_event_streams_partial_text_across_agents(self):
+        # Claude partial stream_event deltas
+        st, acts, chunks = {"texts": [], "final": None, "error": None, "session_id": None, "stream": ""}, [], []
+        agents.handle_event("claude", {"type": "stream_event", "event": {"type": "content_block_start", "content_block": {"type": "text"}}}, st, acts.append, chunks.append)
+        agents.handle_event("claude", {"type": "stream_event", "event": {"type": "content_block_delta", "delta": {"type": "text_delta", "text": "Hello "}}}, st, acts.append, chunks.append)
+        agents.handle_event("claude", {"type": "stream_event", "event": {"type": "content_block_delta", "delta": {"type": "text_delta", "text": "world"}}}, st, acts.append, chunks.append)
+        self.assertEqual(chunks, ["Hello ", "Hello world"])
+        self.assertEqual(acts, ["正在回复…"])
+
+        # Codex item/agentMessage/delta
+        st2, acts2, chunks2 = {"texts": [], "final": None, "error": None, "session_id": None, "stream": ""}, [], []
+        agents.handle_event("codex", {"method": "item/agentMessage/delta", "params": {"delta": "Hi "}}, st2, acts2.append, chunks2.append)
+        agents.handle_event("codex", {"method": "item/agentMessage/delta", "params": {"delta": "there"}}, st2, acts2.append, chunks2.append)
+        self.assertEqual(chunks2, ["Hi ", "Hi there"])
+        self.assertEqual(acts2, ["正在回复…"])
+
+        # Antigravity step_update text_delta (should not spam act on every delta)
+        st3, acts3, chunks3 = {"texts": [], "final": None, "error": None, "session_id": None, "stream": ""}, [], []
+        agents.handle_event("agy", {"event": "step_update", "step_update": {"step_type": "agent_response", "step_index": 1, "text_delta": "A"}}, st3, acts3.append, chunks3.append)
+        agents.handle_event("agy", {"event": "step_update", "step_update": {"step_type": "agent_response", "step_index": 1, "text_delta": "BC"}}, st3, acts3.append, chunks3.append)
+        self.assertEqual(chunks3, ["A", "ABC"])
+        self.assertEqual(acts3, ["正在回复…"])

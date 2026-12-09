@@ -253,7 +253,7 @@ def build_command(agent, member, group):
     kind, full = agent["id"], group["perm"] == "full"
     sid, model = member["session_id"], member["model"]
     if kind == "claude":
-        cmd = [agent["bin"], "-p", "--output-format", "stream-json", "--verbose",
+        cmd = [agent["bin"], "-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages",
                "--permission-mode", "bypassPermissions" if full else "acceptEdits"]
         if not full:  # 标准权限下也放行中转站自己的工具（没人能点审批）
             cmd += ["--allowedTools", "mcp__aihub"]
@@ -318,16 +318,45 @@ def play_sound(kind, agent_id):
         pass
 
 
-def handle_event(kind, ev, st, act):
-    """把各 agent 的事件流归一成：session_id / texts / final / error / 进度提示。"""
+def handle_event(kind, ev, st, act, on_stream=None):
+    """把各 agent 的事件流归一成：session_id / texts / final / error / 进度提示 / 流式正文。"""
+    def emit_stream(text):
+        if on_stream and text is not None:
+            on_stream(text)
+
     t = ev.get("type")
     if kind == "claude":
         if t == "system" and ev.get("subtype") == "init":
             st["session_id"] = ev.get("session_id")
+        elif t == "stream_event":
+            inner = ev.get("event") or {}
+            itype = inner.get("type")
+            if itype == "content_block_start":
+                cb = inner.get("content_block") or {}
+                if cb.get("type") == "tool_use":
+                    act("🔧 %s" % (cb.get("name") or "tool"))
+                elif cb.get("type") == "thinking":
+                    act("思考中…")
+                elif cb.get("type") == "text":
+                    if st.get("stream") and not st["stream"].endswith("\n"):
+                        st["stream"] += "\n\n"
+                    act("正在回复…")
+            elif itype == "content_block_delta":
+                delta = inner.get("delta") or {}
+                if delta.get("type") == "text_delta" and delta.get("text"):
+                    st["stream"] = st.get("stream", "") + delta["text"]
+                    emit_stream(st["stream"])
+                elif delta.get("type") == "thinking_delta" and not st.get("thinking_notified"):
+                    st["thinking_notified"] = True
+                    act("思考中…")
+            elif itype == "content_block_stop":
+                st["thinking_notified"] = False
         elif t == "assistant":
             for b in (ev.get("message") or {}).get("content") or []:
                 if b.get("type") == "text" and (b.get("text") or "").strip():
                     st["texts"].append(b["text"])
+                    st["stream"] = "\n\n".join(st["texts"])
+                    emit_stream(st["stream"])
                     act(brief(b["text"]))
                 elif b.get("type") == "tool_use":
                     act("🔧 %s  %s" % (b.get("name"), brief(b.get("input") or {})))
@@ -335,17 +364,34 @@ def handle_event(kind, ev, st, act):
                     act("思考中…")
         elif t == "result":
             st["final"] = ev.get("result") or ""
+            if st["final"]:
+                emit_stream(st["final"])
             if ev.get("is_error"):
                 st["error"] = ev.get("result") or ev.get("subtype") or "执行出错"
     elif kind == "codex":  # app-server 的通知：{"method": ..., "params": ...}
         method, p = ev.get("method"), ev.get("params") or {}
-        if method in ("item/started", "item/completed"):
+        if method == "item/agentMessage/delta":
+            delta = p.get("delta") or ""
+            if delta:
+                if not st.get("codex_streaming"):
+                    st["codex_streaming"] = True
+                    act("正在回复…")
+                st["stream"] = st.get("stream", "") + delta
+                emit_stream(st["stream"])
+        elif method in ("item/started", "item/completed"):
             it = p.get("item") or {}
             it_type = it.get("type")
             if it_type == "agentMessage":
-                if method == "item/completed" and (it.get("text") or "").strip():
+                if method == "item/started":
+                    st["codex_streaming"] = False
+                    if st.get("stream") and not st["stream"].endswith("\n"):
+                        st["stream"] += "\n\n"
+                elif method == "item/completed" and (it.get("text") or "").strip():
+                    st["codex_streaming"] = False
                     st["texts"].append(it["text"])
                     st["final"] = it["text"]
+                    st["stream"] = "\n\n".join(st["texts"])
+                    emit_stream(st["stream"])
                     act(brief(it["text"]))
             elif it_type == "reasoning":
                 act("思考中…")
@@ -369,6 +415,8 @@ def handle_event(kind, ev, st, act):
             st["session_id"] = ev.get("sessionId")
         elif t == "text" and (ev.get("text") or "").strip():
             st["texts"].append(ev["text"])
+            st["stream"] = "\n\n".join(st["texts"])
+            emit_stream(st["stream"])
             act(brief(ev["text"]))
         elif t == "thinking":
             act("思考中…")
@@ -376,6 +424,8 @@ def handle_event(kind, ev, st, act):
             act("🔧 %s  %s" % (ev.get("tool"), brief(ev.get("input") or {})))
         elif t == "final":
             st["final"] = ev.get("text") or ""
+            if st["final"]:
+                emit_stream(st["final"])
             reason = ev.get("reason") or {}
             if reason.get("kind") == "error":
                 st["error"] = (reason.get("error") or {}).get("message") or "执行出错"
@@ -391,11 +441,14 @@ def handle_event(kind, ev, st, act):
             if step == "agent_response":
                 delta = su.get("text_delta") or ""
                 if delta:  # 文字是增量；按 step_index 攒成整段
-                    if st.get("agy_step") != su.get("step_index") or not st["texts"]:
+                    is_new_step = st.get("agy_step") != su.get("step_index") or not st["texts"]
+                    if is_new_step:
                         st["agy_step"] = su.get("step_index")
                         st["texts"].append("")
+                        act("正在回复…")
                     st["texts"][-1] += delta
-                    act(brief(st["texts"][-1]))
+                    st["stream"] = "\n\n".join(t for t in st["texts"] if t)
+                    emit_stream(st["stream"])
                 elif su.get("state") == "ACTIVE":
                     act("思考中…")
             elif step == "tool" and su.get("state") == "ACTIVE":
@@ -407,6 +460,8 @@ def handle_event(kind, ev, st, act):
             res = ev.get("result") or {}
             st["session_id"] = st["session_id"] or res.get("conversation_id") or None
             st["final"] = res.get("response") or ""
+            if st["final"]:
+                emit_stream(st["final"])
             denied = "、".join(d.get("display_name") or d.get("action") or "?"
                               for d in res.get("denied_actions") or [] if isinstance(d, dict))
             if res.get("status") != "SUCCESS":
@@ -416,7 +471,7 @@ def handle_event(kind, ev, st, act):
                                "可以把群权限改为「完全」后重试。" % denied)
 
 
-def drive_codex(proc, member, group, prompt, st, act, save_session):
+def drive_codex(proc, member, group, prompt, st, act, save_session, on_stream=None):
     """用 app-server 的 JSON-RPC（每行一个 JSON）建/续会话并跑一轮，直到 turn/completed。"""
     counter = [0]
 
@@ -446,7 +501,7 @@ def drive_codex(proc, member, group, prompt, st, act, save_session):
                 proc.stdin.write((json.dumps(reply) + "\n").encode("utf-8"))
                 proc.stdin.flush()
             elif "method" in d:
-                handle_event("codex", d, st, act)
+                handle_event("codex", d, st, act, on_stream)
                 if st.get("done") and until_id is None:
                     return None
             elif d.get("id") == until_id and until_id is not None:
@@ -565,11 +620,11 @@ class TurnCancellation:
             kill_tree(process, force=True)
 
 
-def run_turn(agent, member, group, prompt, act, save_session, cancellation):
+def run_turn(agent, member, group, prompt, act, save_session, cancellation, on_stream=None):
     if cancellation.cancelled.is_set():
         return "", ""
     kind = agent["id"]
-    st = {"texts": [], "final": None, "error": None, "session_id": None}
+    st = {"texts": [], "final": None, "error": None, "session_id": None, "stream": ""}
     cmd = build_command(agent, member, group)
 
     def persist():
@@ -582,7 +637,7 @@ def run_turn(agent, member, group, prompt, act, save_session, cancellation):
         try:
             if kind == "codex":
                 try:
-                    drive_codex(process, member, group, prompt, st, act, persist)
+                    drive_codex(process, member, group, prompt, st, act, persist, on_stream)
                 except (OSError, EOFError) as exc:
                     st["error"] = st["error"] or "与 Codex app-server 的连接中断：%s" % exc
                 except RuntimeError as exc:
@@ -612,7 +667,7 @@ def run_turn(agent, member, group, prompt, act, save_session, cancellation):
                     except ValueError:
                         continue
                     if isinstance(event, dict):
-                        handle_event(kind, event, st, act)
+                        handle_event(kind, event, st, act, on_stream)
                         persist()
                 rc = process.wait()
             errf.seek(0)

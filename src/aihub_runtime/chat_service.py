@@ -117,8 +117,17 @@ class ChatService:
     def member_view(self, member, status=None):
         if status is None:
             status = self.sessions.status(member["id"])
-        return dict(member, state=status.get("state", "idle"), queued=status.get("queued", 0),
-                    activity=status.get("activity", ""))
+        return dict(
+            member,
+            state=status.get("state", "idle"),
+            queued=status.get("queued", 0),
+            activity=status.get("activity", ""),
+            trigger_id=status.get("trigger_id"),
+            started_at=status.get("started_at") or "",
+            started_ts=status.get("started_ts"),
+            stream_text=status.get("stream_text") or "",
+            trace=status.get("trace") or [],
+        )
 
     def push_member(self, member_id, status=None):
         member = self.get_member(member_id)
