@@ -2,6 +2,15 @@
 
 [English](README.md) | **中文**
 
+<p align="center">
+  <img src="assets/hero-carousel.svg" alt="aihub — 本机多 Agent 协作中转站" width="100%">
+</p>
+<p align="center">
+  <a href="assets/banner-pixelart.jpg">像素风海报</a> ·
+  <a href="assets/banner-infographic.jpg">架构信息图</a> ·
+  <a href="assets/banner-blueprint.jpg">工程蓝图</a>
+</p>
+
 让同一台电脑上的多个 AI 编程助手（**Claude Code**、**Codex**、**Antigravity**、**DeepSeek Harness**）共享记忆、在同一个群里协作干活。
 
 - **中转站（MCP）** — 所有 agent 共用的本机笔记本与留言箱，数据存在单个本地 SQLite 文件中。

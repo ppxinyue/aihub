@@ -2,6 +2,15 @@
 
 **English** | [中文](README.zh-CN.md)
 
+<p align="center">
+  <img src="assets/hero-carousel.svg" alt="aihub — Local Multi-Agent Hub Showcase" width="100%">
+</p>
+<p align="center">
+  <a href="assets/banner-pixelart.jpg">Pixel Art</a> ·
+  <a href="assets/banner-infographic.jpg">Architecture</a> ·
+  <a href="assets/banner-blueprint.jpg">Blueprint</a>
+</p>
+
 A local hub that lets the AI coding agents on your machine (**Claude Code**, **Codex**, **Antigravity**, **DeepSeek Harness**) share context and work together in one group chat.
 
 - **Shared Hub (MCP)** — Shared notebook and mailbox across all agents, stored in a local SQLite database.
