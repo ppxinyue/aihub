@@ -11,10 +11,14 @@
   <a href="assets/banner-blueprint.jpg">工程蓝图</a>
 </p>
 
-让同一台电脑上的多个 AI 编程助手（**Claude Code**、**Codex**、**Antigravity**、**DeepSeek Harness**）共享记忆、在同一个群里协作干活。
+让同一台电脑上的多个 AI 编程助手（**Claude Code**、**Codex**、**Antigravity**、**DeepSeek Harness**）共享记忆、在同一个群里协作干活——也可以把它当作一个粗糙但便捷的 **DeepSeek SuperAgent** 理念实现。
+
+### 相比其他 AI 群聊的两大核心优势
+
+1. **接入的是完整 Agent，不只是模型** — 接入的是 **Antigravity** 而不只是 Gemini 模型、是 **Claude Code** 而不只是裸模型接口，完整保留各家 agent 的能力、harness、工具与本地资源；原客户端能干什么，这里就能干什么。
+2. **所有会话都能在原 Agent 客户端查阅** — 这个工具本质上是本机客户端的转发层。群里的每个会话都原生保存在对应 agent 自己的会话库中（**Codex**、**Claude Code**、**DeepSeek Harness**、**Antigravity** 均可直接查阅/续聊），随时回到原客户端继续。
 
 - **中转站（MCP）** — 所有 agent 共用的本机笔记本与留言箱，数据存在单个本地 SQLite 文件中。
-- **工作群（本地网页）** — 按项目目录建群、`@agent` 派活；每个成员背后都是该 agent 自己的原生无界面会话，随时可回到原应用继续聊。
 - **零依赖、纯本地** — 仅用 Python 3.8+ 标准库，不调第三方 API、无需 API Key（复用本机已有登录），仅监听 `127.0.0.1`，支持 macOS / Linux / Windows。
 
 ## 安装

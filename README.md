@@ -11,10 +11,14 @@
   <a href="assets/banner-blueprint.jpg">Blueprint</a>
 </p>
 
-A local hub that lets the AI coding agents on your machine (**Claude Code**, **Codex**, **Antigravity**, **DeepSeek Harness**) share context and work together in one group chat.
+A local hub that lets the AI coding agents on your machine (**Claude Code**, **Codex**, **Antigravity**, **DeepSeek Harness**) share context and work together in one group chat — you can also think of it as a lightweight, practical take on the **DeepSeek SuperAgent** idea.
 
-- **Shared Hub (MCP)** — Shared notebook and mailbox across all agents, stored in a local SQLite database.
-- **Group Chat Web UI** — Create a workspace group, `@mention` agents to delegate tasks, and keep each member backed by its own native headless session (resume anytime in the original app).
+### Why aihub? (vs. typical AI group chats)
+
+1. **Full Agents, Not Just Models** — `aihub` connects complete coding agents (e.g., **Antigravity** rather than just a Gemini model, **Claude Code** rather than just a raw LLM API). Every member keeps its full agent harness, tools, MCPs, and local resources — whatever the native client can do, it can do here.
+2. **Native Client Sessions** — At its core, `aihub` is a local message forwarder over your existing clients. Every group session is stored natively in each agent's own history (**Codex**, **Claude Code**, **DeepSeek Harness**, **Antigravity**), so you can inspect or resume it directly in the original client/CLI anytime.
+
+- **Shared Hub (MCP)** — Shared notebook and mailbox across all agents in a single local SQLite database.
 - **Zero Dependencies, Local-Only** — Pure Python 3.8+ standard library, no API keys needed (uses your existing agent logins), binds to `127.0.0.1` only. Works on macOS, Linux, and Windows.
 
 > *Note: The web UI and [detailed configuration docs](docs/configuration.md) are currently in Chinese.*
