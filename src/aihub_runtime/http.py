@@ -123,6 +123,8 @@ class Handler(BaseHTTPRequestHandler):
                                 "first_run": self.service.is_first_run()})
             elif path == "/api/todos":
                 self.send_json({"todos": self.service.list_todos()})
+            elif path == "/api/todo-calendar":
+                self.send_json(self.service.todo_calendar(parse_qs(self.path.partition("?")[2])))
             elif path == "/api/todo-history":
                 self.send_json(self.service.todo_history(parse_qs(self.path.partition("?")[2])))
             elif path == "/api/agents/check":

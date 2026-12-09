@@ -103,12 +103,27 @@ class ChatTests(unittest.TestCase):
 
     def test_todo_history_and_settings_transaction(self):
         todo = self.service.save_todo(None, {"text": " initial   task "})
+        self.assertEqual([t["id"] for t in self.service.list_todos()], [todo["id"]])
         self.service.save_todo(todo["id"], {"text": "updated", "done": True})
+        # Completed todos are hidden from the active sidebar list.
+        self.assertEqual(self.service.list_todos(), [])
+        cal = self.service.todo_calendar({})
+        self.assertEqual(cal["total"], 1)
+        items = [item for day_items in cal["days"].values() for item in day_items]
+        self.assertEqual([item["text"] for item in items], ["updated"])
+        # Undoing a completion removes it from the completed calendar.
+        self.service.save_todo(todo["id"], {"done": False})
+        self.assertEqual(self.service.todo_calendar({})["total"], 0)
+        self.assertEqual([t["id"] for t in self.service.list_todos()], [todo["id"]])
+        # Re-completing records the completion in the calendar again (deduplicated).
+        self.service.save_todo(todo["id"], {"done": True})
+        self.assertEqual(self.service.todo_calendar({"q": ["upd"]})["total"], 1)
+        self.assertEqual(self.service.todo_calendar({"q": ["nope"]})["total"], 0)
         self.service.delete_todo(todo["id"])
         self.assertEqual(self.service.list_todos(), [])
-        history = self.service.todo_history({"limit": ["4"]})
-        self.assertEqual([r["action"] for r in history["items"]], ["delete", "done", "edit", "add"])
-        self.assertEqual(history["items"][2]["old_text"], "initial task")
+        history = self.service.todo_history({"limit": ["6"]})
+        self.assertEqual([r["action"] for r in history["items"]], ["delete", "done", "undone", "done", "edit", "add"])
+        self.assertEqual(history["items"][4]["old_text"], "initial task")
         self.service.save_settings({"theme": "dark"})
         with self.assertRaises(ValueError):
             self.service.save_settings({"theme": "light", "oversize": "a" * 65536})
@@ -167,6 +182,9 @@ class ChatTests(unittest.TestCase):
         self.assertEqual(history["items"][0]["attachments"][0]["name"], "图.svg")
         self.assertEqual(request("POST", base + "/delete", b"{}", {"X-AIHub": "1"})[0], 200)
         self.assertEqual(request("GET", base)[0], 400)
+        cal_status, _, cal_body = request("GET", "/api/todo-calendar")
+        self.assertEqual(cal_status, 200)
+        self.assertEqual(json.loads(cal_body)["total"], 0)
 
     def test_server_bind_skips_reverse_dns(self):
         with mock.patch("socket.getfqdn", side_effect=AssertionError("reverse DNS should not run")):

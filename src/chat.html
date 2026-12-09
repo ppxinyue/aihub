@@ -1232,6 +1232,41 @@ dialog .btns { display: flex; justify-content: flex-end; gap: 8px; margin-top: 6
 .tlog-act.add { color: var(--accent); } .tlog-act.done { color: #16a34a; } .tlog-act.delete { color: var(--warn, #d9480f); }
 .tlog-body { overflow-wrap: anywhere; user-select: text; }
 .tlog-body s { color: var(--muted); }
+#histDlg.cal-mode { width: min(760px, calc(100vw - 40px)); }
+.cal-head { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; }
+.cal-nav { display: inline-flex; align-items: center; gap: 4px; }
+.cal-nav button { height: 28px; min-width: 28px; padding: 0 8px; border-radius: 8px; border: 1px solid var(--line); background: var(--panel); color: var(--text-2); font-size: 12.5px; font-weight: 540; display: inline-flex; align-items: center; justify-content: center; transition: background .15s, border-color .15s, color .15s; }
+.cal-nav button:hover { background: var(--soft); border-color: var(--line-strong); color: var(--text); }
+.cal-title { font-size: 15px; font-weight: 640; letter-spacing: -.01em; color: var(--text); min-width: 96px; text-align: center; font-variant-numeric: tabular-nums; }
+.cal-stat { margin-left: auto; font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.cal-stat b { color: #16a34a; font-weight: 640; }
+.cal-wk { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 5px; margin-bottom: 5px; }
+.cal-wk span { text-align: center; font-size: 11px; font-weight: 600; color: var(--faint); padding: 2px 0; }
+.cal-grid { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 5px; }
+.cal-day { min-height: 70px; padding: 5px 6px; border-radius: 10px; border: 1px solid var(--line); background: var(--panel); display: flex; flex-direction: column; gap: 3px; cursor: pointer; text-align: left; transition: border-color .15s, background .15s, box-shadow .15s; min-width: 0; }
+.cal-day:hover { border-color: var(--line-strong); background: var(--soft); }
+.cal-day.out { opacity: .28; pointer-events: none; background: transparent; border-color: transparent; }
+.cal-day.has.l1 { background: color-mix(in srgb, #16a34a 7%, var(--panel)); border-color: color-mix(in srgb, #16a34a 20%, var(--line)); }
+.cal-day.has.l2 { background: color-mix(in srgb, #16a34a 13%, var(--panel)); border-color: color-mix(in srgb, #16a34a 30%, var(--line)); }
+.cal-day.has.l3 { background: color-mix(in srgb, #16a34a 20%, var(--panel)); border-color: color-mix(in srgb, #16a34a 40%, var(--line)); }
+.cal-day.sel { border-color: var(--accent) !important; box-shadow: 0 0 0 2px var(--accent-soft); }
+.cal-top { display: flex; align-items: center; justify-content: space-between; gap: 4px; }
+.cal-num { font-size: 12px; font-weight: 560; color: var(--text-2); font-variant-numeric: tabular-nums; width: 20px; height: 20px; border-radius: 50%; display: inline-flex; align-items: center; justify-content: center; }
+.cal-day.today .cal-num { background: var(--accent); color: #fff; font-weight: 640; }
+.cal-cnt { font-size: 10.5px; font-weight: 640; color: #16a34a; background: color-mix(in srgb, #16a34a 14%, transparent); padding: 0 5px; border-radius: 99px; font-variant-numeric: tabular-nums; line-height: 1.5; }
+.cal-chips { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.cal-chip { font-size: 10.5px; line-height: 1.35; color: var(--text-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; padding: 0 3px; border-radius: 4px; background: color-mix(in srgb, var(--panel-solid) 78%, transparent); }
+.cal-more { font-size: 10px; color: var(--muted); padding-left: 2px; }
+.cal-detail { margin-top: 12px; padding: 11px 14px; border-radius: 12px; border: 1px solid var(--line); background: var(--panel); }
+.cal-detail-h { display: flex; align-items: center; justify-content: space-between; font-size: 12.5px; font-weight: 620; color: var(--text); margin-bottom: 8px; padding-bottom: 6px; border-bottom: 1px solid var(--line); font-variant-numeric: tabular-nums; }
+.cal-detail-h span { font-weight: 500; color: var(--muted); font-size: 12px; }
+.cal-items { display: flex; flex-direction: column; gap: 6px; }
+.cal-item { display: flex; align-items: baseline; gap: 8px; font-size: 13px; color: var(--text); user-select: text; }
+.cal-check { color: #16a34a; font-weight: 700; font-size: 12px; flex: none; }
+.cal-time { font-family: var(--font-mono); font-size: 11.5px; color: var(--muted); background: var(--soft); padding: 1px 6px; border-radius: 6px; flex: none; font-variant-numeric: tabular-nums; }
+.cal-text { flex: 1; min-width: 0; overflow-wrap: anywhere; line-height: 1.45; }
+.cal-text mark { background: color-mix(in srgb, var(--accent) 22%, transparent); color: inherit; border-radius: 3px; padding: 0 1px; }
+.cal-empty { font-size: 12.5px; color: var(--faint); padding: 6px 0; text-align: center; }
 .agc { border: 1px solid var(--line); border-radius: 14px; padding: 12px 14px; margin-bottom: 10px; }
 .agc-top { display: flex; align-items: center; gap: 9px; font-weight: 620; font-size: 14px; }
 .ob-lead { font-size: 13px; color: var(--text-2); line-height: 1.65; margin: -8px 0 14px; }
@@ -2033,21 +2068,24 @@ async function openGroup(id) {
 }
 function closeGroup() { S.gid = S.group = null; S.members = []; S.messages = []; renderSide(); renderHeader(); renderMembers(); renderMessages(); syncDocTitle(); }
 
-// 侧栏待办：点文字直接改，回车或点别处保存，Esc 取消；数据存在服务端
+// 侧栏待办：只显示未完成项，勾选完成后移入「历史 → 待办」日历；点文字直接改，回车或点别处保存，Esc 取消
 let TODOS = [];
 function renderTodos() {
   const el = $('todos'), editing = el.contains(document.activeElement) && document.activeElement.classList.contains('t-text');
   if (editing) return;  // 正在编辑时不重画，免得把没保存的字冲掉
-  const left = TODOS.filter(t => !t.done).length;
-  $('todoCount').textContent = TODOS.length ? `${left} / ${TODOS.length}` : '';
-  el.innerHTML = TODOS.length ? TODOS.map(t => `<div class="todo ${t.done ? 'done' : ''}" data-tid="${t.id}">
-    <input type="checkbox" ${t.done ? 'checked' : ''} title="${t.done ? '标为未完成' : '标为完成'}">
+  const active = TODOS.filter(t => !t.done);
+  $('todoCount').textContent = active.length ? String(active.length) : '';
+  el.innerHTML = active.length ? active.map(t => `<div class="todo" data-tid="${t.id}">
+    <input type="checkbox" title="标为完成（完成后将移入历史日历）">
     <div class="t-text" contenteditable="plaintext-only" spellcheck="false" title="点击编辑，回车保存">${esc(t.text)}</div>
     <button class="t-del" title="删除"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg></button></div>`).join('')
-    : '<div class="todo-empty">还没有待办</div>';
+    : '<div class="todo-empty">暂无待办</div>';
 }
 async function loadTodos() {
-  try { TODOS = (await api('/api/todos')).todos; renderTodos(); }
+  try {
+    TODOS = (await api('/api/todos')).todos; renderTodos();
+    if ($('histDlg').open && HIST.tab === 'todo') loadTodoCalendar();
+  }
   catch (err) { $('todos').innerHTML = '<div class="todo-empty">待办需要重启 aihub chat 后才能用</div>'; }
 }
 async function todoCall(path, body, okMsg) {
@@ -2061,7 +2099,10 @@ $('todoNew').addEventListener('keydown', e => {
   $('todoNew').value = ''; todoCall('/api/todos', { text }, '已保存');
 });
 $('todos').addEventListener('change', e => {
-  const row = e.target.closest('.todo'); if (row && e.target.type === 'checkbox') todoCall(`/api/todos/${row.dataset.tid}/update`, { done: e.target.checked });
+  const row = e.target.closest('.todo');
+  if (row && e.target.type === 'checkbox') {
+    todoCall(`/api/todos/${row.dataset.tid}/update`, { done: e.target.checked }, e.target.checked ? '已完成，可在历史日历中查看' : '');
+  }
 });
 $('todos').addEventListener('click', e => {
   const row = e.target.closest('.todo'); if (row && e.target.closest('.t-del')) todoCall(`/api/todos/${row.dataset.tid}/delete`, {});
@@ -2421,29 +2462,102 @@ $('sClearRead').onclick = () => {
 
 /* ── 历史记录 ── */
 const HIST = { offset: 0, total: 0, items: [], q: '', tab: 'chat' };
-const TODO_ACT = { add: '新建', edit: '修改', done: '完成', undone: '取消完成', delete: '删除' };
+const pad2 = n => String(n).padStart(2, '0');
+function localToday() { const d = new Date(); return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`; }
+function shiftMonth(ym, delta) {
+  const [y, m] = ym.split('-').map(Number), d = new Date(y, m - 1 + delta, 1);
+  return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}`;
+}
+const WK_NAMES = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
+const CAL = { month: localToday().slice(0, 7), days: {}, total: 0, selected: localToday() };
 function markQ(text) {
   let html = esc(text);
   if (HIST.q) for (const w of HIST.q.split(/\s+/).filter(Boolean)) html = html.replace(new RegExp(esc(w).replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'gi'), x => `<mark>${x}</mark>`);
   return html;
 }
-function tlogHtml(t) {
-  return `<div class="tlog"><div class="tlog-top"><span class="tlog-act ${t.action}">${TODO_ACT[t.action] || esc(t.action)}</span><span>${esc(t.created_at)}</span><span>待办 #${t.todo_id}</span></div>
-    <div class="tlog-body">${t.action === 'edit' && t.old_text ? `<s>${markQ(t.old_text)}</s> → ` : ''}${markQ(t.text)}</div></div>`;
+function renderTodoCalendar() {
+  const [y, m] = CAL.month.split('-').map(Number);
+  const first = new Date(y, m - 1, 1), lastDay = new Date(y, m, 0).getDate();
+  const lead = (first.getDay() + 6) % 7;  // 周一开始
+  const today = localToday(), activeDays = Object.keys(CAL.days).length;
+  const cells = [];
+  for (let i = 0; i < lead; i++) cells.push('<div class="cal-day out"></div>');
+  for (let d = 1; d <= lastDay; d++) {
+    const key = `${CAL.month}-${pad2(d)}`, list = CAL.days[key] || [];
+    const lvl = list.length >= 4 ? 'l3' : list.length >= 2 ? 'l2' : list.length ? 'l1' : '';
+    const chips = list.slice(0, 2).map(it => `<div class="cal-chip" title="${esc(it.time + ' ' + it.text)}">${esc(it.text)}</div>`).join('')
+      + (list.length > 2 ? `<div class="cal-more">+${list.length - 2} 项</div>` : '');
+    cells.push(`<button type="button" class="cal-day ${list.length ? 'has ' + lvl : ''} ${key === today ? 'today' : ''} ${key === CAL.selected ? 'sel' : ''}" data-cal-day="${key}">
+      <div class="cal-top"><span class="cal-num">${d}</span>${list.length ? `<span class="cal-cnt">${list.length}</span>` : ''}</div>
+      ${chips ? `<div class="cal-chips">${chips}</div>` : ''}</button>`);
+  }
+  const rem = (7 - cells.length % 7) % 7;
+  for (let i = 0; i < rem; i++) cells.push('<div class="cal-day out"></div>');
+  const sel = CAL.selected || `${CAL.month}-01`, selList = CAL.days[sel] || [];
+  const [sy, sm, sd] = sel.split('-').map(Number);
+  const wk = WK_NAMES[new Date(sy, sm - 1, sd).getDay()];
+  const detail = selList.length
+    ? `<div class="cal-items">${selList.map(it => `<div class="cal-item"><span class="cal-check">✓</span><span class="cal-time">${esc(it.time || '--:--')}</span><span class="cal-text">${markQ(it.text)}</span></div>`).join('')}</div>`
+    : `<div class="cal-empty">${HIST.q ? '这一天没有匹配的已完成待办' : '这一天没有已完成的待办'}</div>`;
+  $('hList').innerHTML = `<div class="cal-head">
+      <div class="cal-nav"><button type="button" data-cal-nav="prev" title="上个月">‹</button><span class="cal-title">${y}年 ${m}月</span><button type="button" data-cal-nav="next" title="下个月">›</button><button type="button" data-cal-nav="today">本月</button></div>
+      <div class="cal-stat">本月完成 <b>${CAL.total}</b> 项 · 活跃 <b>${activeDays}</b> 天</div>
+    </div>
+    <div class="cal-wk"><span>一</span><span>二</span><span>三</span><span>四</span><span>五</span><span>六</span><span>日</span></div>
+    <div class="cal-grid">${cells.join('')}</div>
+    <div class="cal-detail"><div class="cal-detail-h">${esc(sel)} ${wk}<span>完成 ${selList.length} 项</span></div>${detail}</div>`;
+}
+async function loadTodoCalendar(keepSelected) {
+  HIST.q = $('hQ').value.trim();
+  const p = new URLSearchParams({ month: CAL.month });
+  if (HIST.q) p.set('q', HIST.q);
+  try {
+    let d;
+    try {
+      d = await api('/api/todo-calendar?' + p.toString());
+    } catch (_) {
+      // 兼容尚未重启旧服务时的降级：从 /api/todo-history?action=done 按完成日期聚合
+      const fp = new URLSearchParams({ action: 'done', since: CAL.month + '-01', until: CAL.month + '-31', limit: '200' });
+      if (HIST.q) fp.set('q', HIST.q);
+      const raw = await api('/api/todo-history?' + fp.toString());
+      const days = {};
+      for (const r of [...(raw.items || [])].reverse()) {
+        const day = (r.created_at || '').slice(0, 10);
+        if (!day) continue;
+        (days[day] = days[day] || []).push({ id: r.id, todo_id: r.todo_id, text: r.text, completed_at: r.created_at, time: (r.created_at || '').slice(11, 16) });
+      }
+      d = { month: CAL.month, days, total: (raw.items || []).length };
+    }
+    if (HIST.tab !== 'todo') return;
+    CAL.days = d.days || {}; CAL.total = d.total || 0;
+    const today = localToday(), activeKeys = Object.keys(CAL.days).sort();
+    if (!keepSelected || !CAL.selected || !CAL.selected.startsWith(CAL.month + '-') || (HIST.q && !CAL.days[CAL.selected] && activeKeys.length)) {
+      if (today.startsWith(CAL.month + '-') && CAL.days[today]) CAL.selected = today;
+      else if (activeKeys.length) CAL.selected = activeKeys[activeKeys.length - 1];
+      else CAL.selected = today.startsWith(CAL.month + '-') ? today : `${CAL.month}-01`;
+    }
+    $('hMeta').textContent = '';
+    $('hMore').hidden = true;
+    renderTodoCalendar();
+  } catch (err) {
+    $('hList').innerHTML = `<div class="hist-empty">读取失败：${esc(err.message)}</div>`;
+    $('hMeta').textContent = ''; $('hMore').hidden = true;
+  }
 }
 function setHistTab(tab) {
   HIST.tab = tab;
   document.querySelectorAll('#hTabs button').forEach(b => b.classList.toggle('on', b.dataset.htab === tab));
-  $('hGroup').hidden = $('hKind').hidden = tab !== 'chat'; $('hAct').hidden = tab !== 'todo';
-  $('hQ').placeholder = tab === 'chat' ? '搜索消息内容、发送者或群名' : '搜索待办内容';
-  loadHistory(false);
+  $('histDlg').classList.toggle('cal-mode', tab === 'todo');
+  $('hGroup').hidden = $('hKind').hidden = $('hSince').hidden = $('hUntil').hidden = tab !== 'chat';
+  $('hAct').hidden = true;
+  $('hQ').placeholder = tab === 'chat' ? '搜索消息内容、发送者或群名' : '搜索已完成待办';
+  if (tab === 'todo') loadTodoCalendar(false); else loadHistory(false);
 }
 function histParams(offset) {
   const p = new URLSearchParams();
   if ($('hQ').value.trim()) p.set('q', $('hQ').value.trim());
-  if (HIST.tab === 'chat' && $('hGroup').value) p.set('group', $('hGroup').value);
-  if (HIST.tab === 'chat' && $('hKind').value) p.set('kind', $('hKind').value);
-  if (HIST.tab === 'todo' && $('hAct').value) p.set('action', $('hAct').value);
+  if ($('hGroup').value) p.set('group', $('hGroup').value);
+  if ($('hKind').value) p.set('kind', $('hKind').value);
   if ($('hSince').value) p.set('since', $('hSince').value);
   if ($('hUntil').value) p.set('until', $('hUntil').value);
   p.set('offset', offset); p.set('limit', '60');
@@ -2462,15 +2576,15 @@ function hitHtml(m) {
     <div class="hit-body">${html}</div></div>`;
 }
 async function loadHistory(more) {
+  if (HIST.tab === 'todo') return loadTodoCalendar(true);
   HIST.q = $('hQ').value.trim();
   const offset = more ? HIST.offset : 0;
   try {
-    const todo = HIST.tab === 'todo';
-    const d = await api((todo ? '/api/todo-history?' : '/api/history?') + histParams(offset));
-    if (todo !== (HIST.tab === 'todo')) return;  // 等结果时切了页签
+    const d = await api('/api/history?' + histParams(offset));
+    if (HIST.tab !== 'chat') return;
     HIST.items = more ? HIST.items.concat(d.items) : d.items;
     HIST.total = d.total; HIST.offset = offset + d.items.length;
-    $('hList').innerHTML = HIST.items.length ? HIST.items.map(todo ? tlogHtml : hitHtml).join('') : `<div class="hist-empty">${todo ? '没有匹配的待办记录' : '没有匹配的消息'}</div>`;
+    $('hList').innerHTML = HIST.items.length ? HIST.items.map(hitHtml).join('') : '<div class="hist-empty">没有匹配的消息</div>';
     $('hMeta').textContent = `共 ${d.total} 条，已显示 ${HIST.items.length} 条`;
     $('hMore').hidden = HIST.items.length >= d.total;
     if (!more) $('hList').scrollTop = 0;
@@ -2493,9 +2607,12 @@ document.addEventListener('keydown', e => {
 });
 $('hClose').onclick = () => $('histDlg').close();
 $('hMore').onclick = () => loadHistory(true);
-$('hReset').onclick = () => { $('hQ').value = ''; $('hGroup').value = ''; $('hKind').value = ''; $('hAct').value = ''; $('hSince').value = ''; $('hUntil').value = ''; loadHistory(false); };
+$('hReset').onclick = () => {
+  $('hQ').value = '';
+  if (HIST.tab === 'todo') { CAL.month = localToday().slice(0, 7); CAL.selected = localToday(); loadTodoCalendar(false); return; }
+  $('hGroup').value = ''; $('hKind').value = ''; $('hSince').value = ''; $('hUntil').value = ''; loadHistory(false);
+};
 $('hTabs').onclick = e => { const b = e.target.closest('[data-htab]'); if (b) setHistTab(b.dataset.htab); };
-$('hAct').onchange = () => loadHistory(false);
 
 /* ── 本机 Agent：检查与连通测试 ── */
 const AG = { list: [], ping: {} };
@@ -2580,6 +2697,16 @@ let histTimer = 0;
 $('hQ').addEventListener('input', () => { clearTimeout(histTimer); histTimer = setTimeout(() => loadHistory(false), 220); });
 for (const id of ['hGroup', 'hKind', 'hSince', 'hUntil']) $(id).onchange = () => loadHistory(false);
 $('hList').onclick = async e => {
+  const nav = e.target.closest('[data-cal-nav]');
+  if (nav) {
+    const act = nav.dataset.calNav;
+    if (act === 'prev') CAL.month = shiftMonth(CAL.month, -1);
+    else if (act === 'next') CAL.month = shiftMonth(CAL.month, 1);
+    else { CAL.month = localToday().slice(0, 7); CAL.selected = localToday(); }
+    return loadTodoCalendar(false);
+  }
+  const dayBtn = e.target.closest('[data-cal-day]');
+  if (dayBtn) { CAL.selected = dayBtn.dataset.calDay; renderTodoCalendar(); return; }
   const hit = e.target.closest('[data-hit]');
   if (!hit) return;
   const gid = +hit.dataset.hit, mid = hit.dataset.mid;

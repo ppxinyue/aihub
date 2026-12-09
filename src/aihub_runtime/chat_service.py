@@ -313,7 +313,43 @@ class ChatService:
     # ───────────────────────── 待办事项（侧栏，全局一份）─────────────────────────
 
     def list_todos(self):
-        return self.db.q("SELECT * FROM gc_todos ORDER BY done, id")
+        return self.db.q("SELECT * FROM gc_todos WHERE done = 0 ORDER BY id")
+
+    def todo_calendar(self, params):
+        """按月份汇总已完成待办（按完成时间归入对应日期，不含已取消完成的记录）。"""
+        def one(k, d=""):
+            return (params.get(k) or [d])[0].strip()
+        month = one("month")
+        if not re.match(r"^\d{4}-(0[1-9]|1[0-2])$", month):
+            month = now()[:7]
+        where = [
+            "l.action = 'done'",
+            "l.created_at >= ?",
+            "l.created_at <= ?",
+            "NOT EXISTS (SELECT 1 FROM gc_todo_log l2 "
+            "WHERE l2.todo_id = l.todo_id AND l2.id > l.id AND l2.action IN ('done', 'undone'))",
+        ]
+        args = [month + "-01 00:00:00", month + "-31 23:59:59"]
+        for term in one("q").split():
+            like = "%" + term.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+            where.append("l.text LIKE ? ESCAPE '\\'")
+            args.append(like)
+        rows = self.db.q(
+            "SELECT l.id, l.todo_id, l.text, l.created_at FROM gc_todo_log l WHERE "
+            + " AND ".join(where) + " ORDER BY l.created_at ASC, l.id ASC",
+            args,
+        )
+        days = {}
+        for r in rows:
+            day = r["created_at"][:10]
+            days.setdefault(day, []).append({
+                "id": r["id"],
+                "todo_id": r["todo_id"],
+                "text": r["text"],
+                "completed_at": r["created_at"],
+                "time": r["created_at"][11:16],
+            })
+        return {"month": month, "days": days, "total": len(rows)}
 
     def log_todo(self, todo_id, action, text, old_text=None, stamp=None):
         """待办历史：add 新建 / edit 修改 / done 完成 / undone 取消完成 / delete 删除。"""
