@@ -1166,22 +1166,52 @@ main::before {
 .att {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 4px;
   border: 1px solid var(--line);
   background: var(--code);
   border-radius: 11px;
-  padding: 4px 6px 4px 8px;
+  padding: 3px 5px 3px 4px;
   font-size: 12px;
-  max-width: 240px;
+  max-width: 260px;
   animation: msgIn .22s var(--spring);
+  transition: border-color .16s var(--spring), background .16s var(--spring), box-shadow .16s var(--spring);
 }
-.att.up { opacity: .55; }
+.att:hover { border-color: var(--line-strong); background: var(--panel-solid); box-shadow: var(--shadow-xs); }
+.att.up { opacity: .68; }
+.att-open {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  padding: 1px 4px;
+  border-radius: 8px;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.att-open svg { width: 15px; height: 15px; color: var(--muted); flex: none; }
 .att img { width: 32px; height: 32px; object-fit: cover; border-radius: 7px; flex: none; }
 .att span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .att small { color: var(--muted); font-family: var(--font-mono); font-size: 11px; white-space: nowrap; }
-.att button { width: 20px; height: 20px; border-radius: 50%; color: var(--muted); flex: none; display: inline-flex; align-items: center; justify-content: center; transition: background .15s, color .15s; }
-.att button:hover { background: var(--soft-hover); color: var(--text); }
-.att button svg { width: 12px; height: 12px; }
+.att .att-rm { width: 20px; height: 20px; border-radius: 50%; color: var(--muted); flex: none; display: inline-flex; align-items: center; justify-content: center; transition: background .15s, color .15s; }
+.att .att-rm:hover { background: var(--soft-hover); color: var(--text); }
+.att .att-rm svg { width: 12px; height: 12px; }
+#attPrevDlg { width: min(860px, calc(100vw - 40px)); max-height: 88vh; padding: 18px 20px; }
+#attPrevDlg[open] { display: flex; flex-direction: column; gap: 12px; }
+.att-prev-head { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.att-prev-head h2 { margin: 0; font-size: 15.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; min-width: 0; }
+.att-prev-meta { font-family: var(--font-mono); font-size: 11.5px; color: var(--muted); white-space: nowrap; }
+.att-prev-body { flex: 1; min-height: 160px; max-height: 70vh; overflow: auto; border: 1px solid var(--line); border-radius: 14px; background: var(--code); display: flex; align-items: center; justify-content: center; }
+.att-prev-body.is-text { align-items: stretch; justify-content: flex-start; }
+.att-prev-img { display: block; max-width: 100%; max-height: 68vh; object-fit: contain; border-radius: 10px; }
+.att-prev-code { margin: 0; padding: 14px 16px; width: 100%; font-family: var(--font-mono); font-size: 12.5px; line-height: 1.6; color: var(--text); white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
+.att-prev-frame { width: 100%; height: 68vh; border: 0; border-radius: 12px; background: #fff; }
+.att-prev-media { max-width: 100%; max-height: 68vh; border-radius: 10px; }
+.att-prev-empty { padding: 36px 24px; text-align: center; color: var(--muted); font-size: 13px; display: flex; flex-direction: column; align-items: center; gap: 8px; }
+.att-prev-empty b { color: var(--text); font-size: 14px; }
+.att-prev-note { font-size: 11.5px; color: var(--muted); margin-top: -4px; }
+#attPrevDlg .btns { margin-top: 0; }
+#attPrevDlg .btns a.btn { text-decoration: none; display: inline-flex; align-items: center; }
 
 .files { display: flex; flex-wrap: wrap; gap: 8px; align-items: flex-end; }
 .body + .files { margin-top: 10px; }
@@ -1682,6 +1712,21 @@ body.compact .bubble { padding-top: 8px; padding-bottom: 8px; }
   <div id="obList"></div>
   <div class="histmeta" id="obMeta" style="margin-top:8px"></div>
   <div class="btns"><button class="btn ghost" id="obRescan">重新扫描</button><button class="btn ghost" id="obSkip">跳过</button><button class="btn" id="obGo">全部接入并开始</button></div>
+</dialog>
+
+<dialog id="attPrevDlg">
+  <div class="att-prev-head">
+    <h2 id="attPrevTitle">附件预览</h2>
+    <span class="att-prev-meta" id="attPrevMeta"></span>
+  </div>
+  <div class="att-prev-body" id="attPrevBody"></div>
+  <div class="att-prev-note" id="attPrevNote" hidden></div>
+  <div class="btns">
+    <button type="button" class="btn ghost" id="attPrevCopy" hidden>复制内容</button>
+    <a class="btn ghost" id="attPrevOpen" target="_blank" rel="noopener" hidden>新标签打开</a>
+    <a class="btn ghost" id="attPrevDl" hidden>下载</a>
+    <button type="button" class="btn" id="attPrevClose">关闭</button>
+  </div>
 </dialog>
 
 <div id="toast"></div>
@@ -2185,6 +2230,7 @@ async function openGroup(id) {
   const d = await api('/api/groups/' + id);
   S.group = d.group; S.members = d.members; S.messages = d.messages; setReply(null);
   syncGroupFromDetail(id, d);
+  S.atts.filter(a => a.gid !== id).forEach(revokeAtt);
   S.atts = S.atts.filter(a => a.gid === id); renderAtts();
   renderSide(); renderHeader(); renderMembers(); renderMessages(); syncSendBtn(); syncDocTitle(); $('input').focus();
 }
@@ -2374,13 +2420,104 @@ function setReply(id, opts) {
   t.selectionStart = t.selectionEnd = t.value.length;
   hidePop(); autosize();
 }
-let attSeq = 0;
+let attSeq = 0, attPrevBlob = '', attPrevText = '';
+const TEXT_EXT_RE = /\.(txt|md|markdown|json|jsonl|yaml|yml|toml|ini|conf|cfg|env|xml|svg|html?|css|scss|less|js|mjs|cjs|ts|tsx|jsx|py|rb|go|rs|java|kt|swift|c|cc|cpp|h|hpp|cs|php|sh|bash|zsh|fish|ps1|sql|csv|tsv|log|diff|patch|dockerfile|makefile|gitignore)$/i;
+function revokeAtt(a) { if (a && a.thumb) { URL.revokeObjectURL(a.thumb); a.thumb = ''; } }
+function clearAttPrevBlob() { if (attPrevBlob) { URL.revokeObjectURL(attPrevBlob); attPrevBlob = ''; } }
+function isTextFile(name, mime) {
+  const m = (mime || '').toLowerCase();
+  return m.startsWith('text/') || /json|xml|javascript|ecmascript|x-sh|svg\+xml/.test(m) || TEXT_EXT_RE.test(name || '');
+}
+async function openAttPreview(key) {
+  const a = S.atts.find(x => x.key === key);
+  if (!a) return;
+  clearAttPrevBlob();
+  attPrevText = '';
+  const dlg = $('attPrevDlg'), body = $('attPrevBody'), note = $('attPrevNote');
+  const copyBtn = $('attPrevCopy'), openLink = $('attPrevOpen'), dlLink = $('attPrevDl');
+  $('attPrevTitle').textContent = a.name || '附件预览';
+  $('attPrevMeta').textContent = [fmtSize(a.size), a.mime || '', a.uploading ? '上传中…' : ''].filter(Boolean).join(' · ');
+  body.className = 'att-prev-body';
+  body.innerHTML = '<div class="att-prev-empty">正在加载预览…</div>';
+  note.hidden = true; note.textContent = '';
+  copyBtn.hidden = true; openLink.hidden = true; dlLink.hidden = true;
+
+  const mime = (a.mime || (a.fileObj && a.fileObj.type) || '').toLowerCase();
+  const name = a.name || '';
+  const serverUrl = a.file ? fileUrl(a.gid, a) : '';
+  const makeBlob = () => {
+    if (!attPrevBlob && a.fileObj) attPrevBlob = URL.createObjectURL(a.fileObj);
+    return attPrevBlob;
+  };
+  const isImg = !!(a.thumb || a.image || (/^image\//.test(mime) && !mime.includes('svg')));
+  const isPdf = mime === 'application/pdf' || /\.pdf$/i.test(name);
+  const isAudio = mime.startsWith('audio/');
+  const isVideo = mime.startsWith('video/');
+
+  if (serverUrl) {
+    dlLink.href = serverUrl;
+    dlLink.download = name;
+    dlLink.hidden = false;
+  } else if (a.fileObj) {
+    dlLink.href = makeBlob();
+    dlLink.download = name;
+    dlLink.hidden = false;
+  }
+
+  dlg.showModal();
+  if (isImg) {
+    const src = a.thumb || serverUrl || makeBlob();
+    body.innerHTML = `<img class="att-prev-img" src="${esc(src)}" alt="${esc(name)}">`;
+    openLink.href = serverUrl || src;
+    openLink.hidden = false;
+    return;
+  }
+  if (isPdf && (a.fileObj || serverUrl)) {
+    const src = makeBlob() || serverUrl;
+    body.innerHTML = `<iframe class="att-prev-frame" src="${esc(src)}" title="${esc(name)}"></iframe>`;
+    openLink.href = src;
+    openLink.hidden = false;
+    return;
+  }
+  if ((isAudio || isVideo) && a.fileObj) {
+    const src = makeBlob();
+    body.innerHTML = isVideo
+      ? `<video class="att-prev-media" src="${esc(src)}" controls></video>`
+      : `<audio src="${esc(src)}" controls style="width:min(520px,90%)"></audio>`;
+    return;
+  }
+  if (isTextFile(name, mime)) {
+    try {
+      const limit = 512 * 1024;
+      let text = '';
+      if (a.fileObj) {
+        text = await a.fileObj.slice(0, limit).text();
+      } else if (serverUrl) {
+        const res = await fetch(serverUrl);
+        text = (await res.text()).slice(0, limit);
+      }
+      attPrevText = text;
+      body.classList.add('is-text');
+      body.innerHTML = `<pre class="att-prev-code"><code>${esc(text || '（空文件）')}</code></pre>`;
+      copyBtn.hidden = !text;
+      if (a.size > limit) {
+        note.textContent = `文件较大（${fmtSize(a.size)}），仅预览前 ${fmtSize(limit)}，完整内容请点右下角下载查看。`;
+        note.hidden = false;
+      }
+      return;
+    } catch (err) {
+      body.innerHTML = `<div class="att-prev-empty"><b>无法读取文本预览</b><span>${esc(err.message || '读取失败')}</span></div>`;
+      return;
+    }
+  }
+  body.innerHTML = `<div class="att-prev-empty">${CLIP}<b>${esc(name)}</b><span>${esc(mime || '二进制文件')} · ${fmtSize(a.size)}</span><span>此文件类型暂不支持网页内联预览，可点右下角下载后用本机应用打开。</span></div>`;
+}
 function renderAtts() {
   const el = $('atts');
   el.style.display = S.atts.length ? 'flex' : 'none';
-  el.innerHTML = S.atts.map(a => `<div class="att ${a.uploading ? 'up' : ''}" title="${esc(a.name)}">
-    ${a.thumb ? `<img src="${a.thumb}" alt="">` : CLIP}<span>${esc(a.name)}</span><small>${a.uploading ? '上传中…' : fmtSize(a.size)}</small>
-    <button data-rmatt="${a.key}" title="移除">${CROSS}</button></div>`).join('');
+  el.innerHTML = S.atts.map(a => `<div class="att ${a.uploading ? 'up' : ''}" title="点击查看：${esc(a.name)}">
+    <button type="button" class="att-open" data-prevatt="${a.key}">${a.thumb ? `<img src="${a.thumb}" alt="">` : CLIP}<span>${esc(a.name)}</span><small>${a.uploading ? '上传中…' : fmtSize(a.size)}</small></button>
+    <button type="button" class="att-rm" data-rmatt="${a.key}" title="移除">${CROSS}</button></div>`).join('');
   syncSendBtn();
 }
 function addFiles(files) {
@@ -2389,13 +2526,13 @@ function addFiles(files) {
     const name = f.name || 'file';
     if (!f.size) { toast(`「${name}」是空文件或文件夹，没有上传`); continue; }
     if (f.size > MAX_UPLOAD) { toast(`「${name}」超过 ${fmtSize(MAX_UPLOAD)}，没有上传`); continue; }
-    const a = { key: ++attSeq, gid: S.gid, name, size: f.size, uploading: true,
+    const a = { key: ++attSeq, gid: S.gid, name, size: f.size, mime: f.type || '', fileObj: f, uploading: true,
                 thumb: /^image\/(png|jpeg|gif|webp)$/.test(f.type) ? URL.createObjectURL(f) : '' };
     S.atts.push(a);
     fetch(`/api/groups/${a.gid}/upload?name=${encodeURIComponent(name)}`,
           { method: 'POST', headers: { 'Content-Type': 'application/octet-stream', 'X-AIHub': '1' }, body: f })
       .then(async r => { const d = await r.json().catch(() => ({})); if (!r.ok) throw new Error(d.error || r.statusText); Object.assign(a, d, { uploading: false }); })
-      .catch(err => { S.atts = S.atts.filter(x => x !== a); toast(`「${name}」上传失败：${err.message}`); })
+      .catch(err => { revokeAtt(a); S.atts = S.atts.filter(x => x !== a); toast(`「${name}」上传失败：${err.message}`); })
       .finally(renderAtts);
   }
   renderAtts(); $('input').focus();
@@ -2409,7 +2546,7 @@ async function send() {
   $('input').value = ''; autosize(); hidePop();
   const reply = S.replyTo; setReply(null);
   S.atts = []; renderAtts();
-  try { await api(`/api/groups/${S.gid}/messages`, { body, reply_to: reply, attachments: atts.map(a => a.file) }); }
+  try { await api(`/api/groups/${S.gid}/messages`, { body, reply_to: reply, attachments: atts.map(a => a.file) }); atts.forEach(revokeAtt); }
   catch (err) { toast('发送失败：' + err.message); $('input').value = body; setReply(reply, { autoAt: false }); S.atts = atts.concat(S.atts); renderAtts(); syncSendBtn(); }
 }
 function autosize() { const t = $('input'); t.style.height = 'auto'; t.style.height = Math.min(t.scrollHeight, 200) + 'px'; syncSendBtn(); }
@@ -3065,10 +3202,11 @@ document.body.addEventListener('click', async e => {
     renderWorking();
     return;
   }
-  const el = e.target.closest('[data-reply],[data-copymsg],[data-copy],[data-copycode],[data-at],[data-rename],[data-stop],[data-jump],[data-new],[data-theme-set],[data-rmatt],[data-pick]');
+  const el = e.target.closest('[data-reply],[data-copymsg],[data-copy],[data-copycode],[data-at],[data-rename],[data-stop],[data-jump],[data-new],[data-theme-set],[data-rmatt],[data-prevatt],[data-pick]');
   if (!el) return;
   const d = el.dataset;
-  if (d.rmatt) { S.atts = S.atts.filter(a => a.key !== +d.rmatt); renderAtts(); }
+  if (d.rmatt) { const hit = S.atts.find(a => a.key === +d.rmatt); revokeAtt(hit); S.atts = S.atts.filter(a => a.key !== +d.rmatt); renderAtts(); }
+  else if (d.prevatt) { await openAttPreview(+d.prevatt); }
   else if (d.reply) { setReply(+d.reply); $('input').focus(); }
   else if (d.copymsg) { await navigator.clipboard.writeText(S.messages.find(m => m.id === +d.copymsg).body); flashCopied(el); if (FX.isActive()) FX.burstEl(el, { color: 'codex', count: 8, speed: 2.2, size: 1.6 }); toast('已复制'); }
   else if (d.copycode) { const code = el.closest('.codeblock').querySelector('code'); if (code) { await navigator.clipboard.writeText(code.textContent); flashCopied(el); if (FX.isActive()) FX.burstEl(el, { color: 'codex', count: 8, speed: 2.2, size: 1.6 }); toast('已复制代码'); } }
@@ -3098,6 +3236,15 @@ $('delGroup').onclick = async () => {
 };
 $('newGroup').onclick = newGroup;
 $('dCancel').onclick = () => $('dlg').close();
+$('attPrevClose').onclick = () => $('attPrevDlg').close();
+$('attPrevDlg').addEventListener('click', e => { if (e.target === $('attPrevDlg')) $('attPrevDlg').close(); });
+$('attPrevDlg').addEventListener('close', () => { clearAttPrevBlob(); attPrevText = ''; $('attPrevBody').innerHTML = ''; });
+$('attPrevCopy').onclick = async () => {
+  if (!attPrevText) return;
+  await navigator.clipboard.writeText(attPrevText);
+  flashCopied($('attPrevCopy'));
+  toast('已复制文件内容');
+};
 $('dOk').onclick = async () => {
   try { const g = await api('/api/groups', { name: $('dName').value, cwd: $('dCwd').value, perm: $('dPerm').value }); $('dlg').close(); await loadState(); openGroup(g.id); }
   catch (err) { toast(err.message); }
