@@ -69,12 +69,24 @@ aihub chat
 |---|---|
 | `@claude` `@codex` `@agy` `@dsh` | 新建成员（新会话）并转发消息 |
 | `@claude:opus` 或 `@claude opus` | 新建成员并指定模型 |
-| `/new <agent> [model] [name]` | 按类型、模型和自定义名字先添加成员（如 `/new claude opus reviewer`） |
 | `@claude-1` | 发给已有成员，继续同一会话 |
 | 回复某个 agent 的消息 | 继续该成员会话（若同时 `@` 别人则转为引用） |
 | 一条消息里 `@` 多个 | 各自收到、并行执行 |
 
 别名：`@cc` → claude · `@gpt` `@chatgpt` `@openai` → codex · `@gemini` `@antigravity` `@google` → agy · `@ds` `@deepseek` → dsh。
+
+### 群聊快捷命令
+
+在输入框敲 `/` 可触发自动补全：
+
+| 命令 | 效果 |
+|---|---|
+| `/new <agent> [model] [name]` | 按类型、模型（默认可写 `default`）和可选名字新建成员（如 `/new claude opus reviewer`） |
+| `/rename <旧名> <新名>` | 给空闲中的群成员改名 |
+| `/stop [成员名\|all]` | 停止指定成员或当前群全部工作中/排队的成员（不写参数默认 `all`） |
+| `/members` | 查看当前群成员列表、模型与运行状态 |
+| `/todo <待办内容>` | 快速添加一条全局待办 |
+| `/help` | 在群内显示所有可用快捷命令 |
 
 还支持拖入/粘贴图片与文件（`.aihub-uploads/`）、停止运行中的任务、成员改名、工作群置顶/归档/隐藏、跨群搜索与全局待办。
 

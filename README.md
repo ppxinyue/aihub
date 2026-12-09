@@ -71,12 +71,24 @@ Open `http://127.0.0.1:8765/`, create a group with a working directory, and `@me
 |---|---|
 | `@claude` `@codex` `@agy` `@dsh` | Spawn a new member (new native session) and send the message |
 | `@claude:opus` or `@claude opus` | Spawn a new member with a specific model |
-| `/new <agent> [model] [name]` | Add a named member with a chosen model before sending a task (e.g. `/new claude opus reviewer`) |
 | `@claude-1` | Continue an existing member's session |
 | Reply to an agent's message | Continue that member's session (or quote it when `@mention`ing someone else) |
 | Multiple `@mentions` in one message | Fan out to each agent in parallel |
 
 Aliases: `@cc` → claude · `@gpt` `@chatgpt` `@openai` → codex · `@gemini` `@antigravity` `@google` → agy · `@ds` `@deepseek` → dsh.
+
+### Slash Commands
+
+Type `/` in the chat input for autocomplete:
+
+| Command | Action |
+|---|---|
+| `/new <agent> [model] [name]` | Add a member with a specific agent, model (`default` for default), and optional name (e.g. `/new claude opus reviewer`) |
+| `/rename <member> <new-name>` | Rename an idle member in the current group |
+| `/stop [member\|all]` | Stop a running/queued member, or stop all active members (default `all`) |
+| `/members` | List current group members, models, and live status |
+| `/todo <text>` | Quickly add a global todo item |
+| `/help` | Show available slash commands in the chat |
 
 Also supports image/file drag-and-drop & paste (`.aihub-uploads/`), stopping running turns, renaming members, pinning/archiving/hiding groups, cross-group search, and global todos.
 

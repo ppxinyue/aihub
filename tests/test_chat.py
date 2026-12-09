@@ -274,3 +274,63 @@ class ChatTests(unittest.TestCase):
             self.assertIn("check this", prompt)
             self.finish.set()
             self.wait_idle(events, member["id"])
+
+    def test_slash_commands_rename_stop_members_todo_help_and_paths(self):
+        # /members on empty group and /help
+        empty_res = self.service.send_user_message(self.group, "/members", None)
+        self.assertEqual(empty_res["kind"], "system")
+        self.assertEqual(empty_res["members"], [])
+        help_res = self.service.send_user_message(self.group, "/help", None)
+        for token in ("/new", "/rename", "/stop", "/members", "/todo", "/help"):
+            self.assertIn(token, help_res["body"])
+
+        # /todo adds a global todo and validates empty input
+        todo_res = self.service.send_user_message(self.group, "/todo Ship release notes", None)
+        self.assertEqual(todo_res["todo"]["text"], "Ship release notes")
+        self.assertTrue(any(t["text"] == "Ship release notes" for t in self.service.list_todos()))
+        with self.assertRaisesRegex(ValueError, "用法"):
+            self.service.send_user_message(self.group, "/todo   ", None)
+
+        # /new + /members + /rename
+        self.service.send_user_message(self.group, "/new codex special alice", None)
+        members_res = self.service.send_user_message(self.group, "/members", None)
+        self.assertIn("@alice", members_res["body"])
+        self.assertIn("special", members_res["body"])
+        rename_res = self.service.send_user_message(self.group, "/rename @alice bob", None)
+        self.assertEqual(rename_res["member"]["name"], "bob")
+        with self.assertRaisesRegex(ValueError, "用法"):
+            self.service.send_user_message(self.group, "/rename bob", None)
+        with self.assertRaisesRegex(ValueError, "没有叫 ghost"):
+            self.service.send_user_message(self.group, "/rename ghost tom", None)
+
+        # /stop when idle + validation
+        idle_stop = self.service.send_user_message(self.group, "/stop", None)
+        self.assertEqual(idle_stop["stopped"], [])
+        idle_one = self.service.send_user_message(self.group, "/stop bob", None)
+        self.assertEqual(idle_one["stopped"], [])
+        with self.assertRaisesRegex(ValueError, "没有叫 ghost"):
+            self.service.send_user_message(self.group, "/stop ghost", None)
+
+        # /stop <member> and /stop all while running
+        with self.service.subscribe() as events:
+            self.service.send_user_message(self.group, "@bob wait-for-stop 1", None)
+            member, _ = self.started.get(timeout=5)
+            stopped = self.service.send_user_message(self.group, "/stop @bob", None)
+            self.assertEqual(stopped["stopped"], ["bob"])
+            self.wait_idle(events, member["id"])
+
+            self.service.send_user_message(self.group, "@bob wait-for-stop 2", None)
+            member2, _ = self.started.get(timeout=5)
+            stopped_all = self.service.send_user_message(self.group, "/stop all", None)
+            self.assertEqual(stopped_all["stopped"], ["bob"])
+            self.wait_idle(events, member2["id"])
+
+            # Leading POSIX path like /Users/... is NOT intercepted as a slash command
+            self.finish.clear()
+            msg = self.service.send_user_message(self.group, "/Users/demo/app.py @bob check this file", None)
+            self.assertEqual(msg["kind"], "user")
+            member3, prompt = self.started.get(timeout=5)
+            self.assertEqual(member3["name"], "bob")
+            self.assertIn("/Users/demo/app.py", prompt)
+            self.finish.set()
+            self.wait_idle(events, member3["id"])

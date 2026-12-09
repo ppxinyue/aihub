@@ -235,6 +235,81 @@ class ChatService:
         self._push_message(notice)
         return dict(notice, member=self.member_view(mem))
 
+    def _run_slash_command(self, group_id, body, available):
+        """处理群聊斜杠命令：/new /rename /stop /members /todo /help。"""
+        cmd, _, rest = body.partition(" ")
+        cmd, rest = cmd.lower(), rest.strip()
+        if cmd == "/new":
+            return self._run_new_command(group_id, body, available)
+        if cmd == "/rename":
+            tokens = rest.split()
+            if len(tokens) != 2:
+                raise ValueError("用法：/rename <旧成员名> <新名字>，例如 /rename claude-1 reviewer")
+            old_key = tokens[0].lstrip("@").lower()
+            target = self.db.one("SELECT * FROM gc_members WHERE group_id = ? AND lower(name) = ?", (group_id, old_key))
+            if not target:
+                raise ValueError("群里没有叫 %s 的成员" % tokens[0].lstrip("@"))
+            mem = self.rename_member(target["id"], tokens[1])
+            return {"ok": True, "member": mem}
+        if cmd == "/stop":
+            tokens = rest.split()
+            if len(tokens) > 1:
+                raise ValueError("用法：/stop [成员名|all]")
+            members = self.db.q("SELECT * FROM gc_members WHERE group_id = ? ORDER BY id", (group_id,))
+            if not tokens or tokens[0].lower() == "all":
+                active = [m for m in members if self.sessions.status(m["id"])]
+                if not active:
+                    notice = self._post_system(group_id, "当前没有正在运行或排队的成员")
+                    return dict(notice, stopped=[])
+                for m in active:
+                    self.sessions.stop(m["id"])
+                notice = self._post_system(group_id, "已请求停止：" + "、".join("@" + m["name"] for m in active))
+                return dict(notice, stopped=[m["name"] for m in active])
+            key = tokens[0].lstrip("@").lower()
+            target = next((m for m in members if m["name"].lower() == key), None)
+            if not target:
+                raise ValueError("群里没有叫 %s 的成员" % tokens[0].lstrip("@"))
+            if not self.sessions.status(target["id"]):
+                notice = self._post_system(group_id, "@%s 当前不在工作中" % target["name"])
+                return dict(notice, stopped=[])
+            self.sessions.stop(target["id"])
+            notice = self._post_system(group_id, "已请求停止 @%s" % target["name"])
+            return dict(notice, stopped=[target["name"]])
+        if cmd == "/members":
+            members = [self.member_view(m) for m in self.db.q("SELECT * FROM gc_members WHERE group_id = ? ORDER BY id", (group_id,))]
+            if not members:
+                text = "当前群里还没有成员，可以用 /new <agent> [model] [name] 或直接 @agent 添加"
+            else:
+                state_zh = {"running": "工作中", "queued": "排队中", "idle": "空闲"}
+                lines = []
+                for m in members:
+                    agent = available.get(m["agent"]) or {}
+                    model = (m["model"] or agent.get("default") or "默认模型").split("/")[-1]
+                    lines.append("@%s（%s · %s · %s）" % (m["name"], m["agent"], model, state_zh.get(m["state"], m["state"])))
+                text = "群成员（%d）：" % len(members) + "；".join(lines)
+            notice = self._post_system(group_id, text)
+            return dict(notice, members=members)
+        if cmd == "/todo":
+            if not rest:
+                raise ValueError("用法：/todo <待办内容>")
+            todo = self.save_todo(None, {"text": rest})
+            notice = self._post_system(group_id, "已添加待办：%s" % todo["text"])
+            return dict(notice, todo=todo)
+        if cmd == "/help":
+            notice = self._post_system(
+                group_id,
+                "可用命令：/new <agent> [model] [name] 新建成员 · /rename <旧名> <新名> 改名 · "
+                "/stop [成员名|all] 停止任务 · /members 查看群成员 · /todo <内容> 添加待办 · /help 查看帮助",
+            )
+            return notice
+        raise ValueError("未知命令：%s" % cmd)
+
+    def _post_system(self, group_id, text):
+        with self.db.transaction():
+            notice = self._insert_message(group_id, "system", "system", text)
+        self._push_message(notice)
+        return notice
+
     def rename_member(self, member_id, new_name):
         """改群成员的名字。名字要能被 @ 提及（字母、数字、_、-），群内不能重名；
         成员工作中不能改（否则它这一轮的回复会落在旧名字下）。历史消息的发送者一并改掉。"""
@@ -339,8 +414,8 @@ class ChatService:
             if not body and not atts:
                 raise ValueError("消息不能为空")
             available = self.get_agents()
-            if not atts and re.match(r"^/new(?:\s|$)", body, re.IGNORECASE):
-                return self._run_new_command(group_id, body, available)
+            if not atts and re.match(r"^/(?:new|rename|stop|members|todo|help)(?:\s|$)", body, re.IGNORECASE):
+                return self._run_slash_command(group_id, body, available)
             quoted = msg_view(self.db.one("SELECT * FROM gc_messages WHERE id = ? AND group_id = ?", (reply_to, group_id))) if reply_to else None
             with self.db.transaction():
                 body, targets, created, notes = self._parse_mentions(group_id, body, available)
