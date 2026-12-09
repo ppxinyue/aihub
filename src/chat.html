@@ -695,7 +695,7 @@ main::before {
 .msg {
   display: flex;
   gap: 12px;
-  margin-bottom: 20px;
+  margin-bottom: 14px;
   align-items: flex-start;
 }
 .msg.enter { animation: msgIn .26s var(--spring); }
@@ -757,9 +757,19 @@ main::before {
 }
 .msg.user .acts { transform: translateX(-4px); }
 .msg:hover .acts, .msg:focus-within .acts, .working .acts { opacity: 1; transform: none; pointer-events: auto; }
+.msg-foot {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 5px;
+  min-height: 20px;
+}
+.msg.user .msg-foot { justify-content: flex-end; }
+.msg-foot .acts { opacity: .68; transform: none; pointer-events: auto; }
+.msg:hover .msg-foot .acts, .msg:focus-within .msg-foot .acts { opacity: 1; }
 .acts button {
   color: var(--muted);
-  padding: 1px 7px;
+  padding: 2px 8px;
   border-radius: 99px;
   font-size: 11.5px;
   transition: background .15s var(--spring), color .15s var(--spring), transform .14s var(--spring);
@@ -1458,7 +1468,7 @@ dialog.tall h2, dialog.tall .histbar, dialog.tall .histmeta, dialog.tall .btns {
 .foldbtn { margin-top: 6px; font-size: 11.5px; font-weight: 560; color: var(--accent); }
 .msg.user .foldbtn { align-self: flex-end; margin-left: auto; }
 .foldbtn:hover { text-decoration: underline; }
-body.compact .msg { margin-bottom: 12px; }
+body.compact .msg { margin-bottom: 8px; }
 body.compact .bubble { padding-top: 8px; padding-bottom: 8px; }
 
 #toast {
@@ -2089,9 +2099,9 @@ function msgHtml(m, animate) {
   return `<div class="msg ${mine ? 'user' : ''}${animate ? ' enter' : ''}" id="m${m.id}">
     <div class="av ${brand}" title="${esc(mine ? '我' : m.sender)}">${mine ? '我' : brandSvg(mem && mem.agent, mem && mem.model, m.sender.slice(0, 2).toUpperCase())}</div>
     <div class="col"><div class="meta">${mine ? '' : `<b>${esc(m.sender)}</b>${mem ? '<span class="model-tag">' + esc(modelName(mem)) + '</span>' : ''}`}
-      <span class="time">${esc(m.created_at.slice(11, 16))}</span>
-      <span class="acts"><button data-reply="${m.id}">回复</button><button data-copymsg="${m.id}">复制</button></span></div>
-      <div class="bubble">${quote}${m.body ? `<div class="body">${md(m.body)}</div>` : ''}${files ? `<div class="files">${files}</div>` : ''}</div></div></div>`;
+      <span class="time">${esc(m.created_at.slice(11, 16))}</span></div>
+      <div class="bubble">${quote}${m.body ? `<div class="body">${md(m.body)}</div>` : ''}${files ? `<div class="files">${files}</div>` : ''}</div>
+      <div class="msg-foot"><span class="acts"><button data-reply="${m.id}">回复</button><button data-copymsg="${m.id}">复制</button></span></div></div></div>`;
 }
 function nearBottom() { const b = $('msgs'); return b.scrollHeight - b.scrollTop - b.clientHeight < 140; }
 function toBottom() { const b = $('msgs'); b.scrollTop = b.scrollHeight; }
@@ -3040,7 +3050,9 @@ function applyMsgFold() {
     btn.className = 'foldbtn';
     btn.textContent = `展开全文（约 ${Math.round(body.scrollHeight / 23)} 行）`;
     btn.dataset.unfold = '1';
-    msg.querySelector(':scope > .col').appendChild(btn);
+    const col = msg.querySelector(':scope > .col');
+    const foot = col.querySelector(':scope > .msg-foot');
+    col.insertBefore(btn, foot);
   }
 }
 document.body.addEventListener('click', async e => {
