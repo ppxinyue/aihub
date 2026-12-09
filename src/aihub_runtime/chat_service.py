@@ -167,7 +167,8 @@ class ChatService:
             if name in names:
                 raise ValueError("群里已经有叫 %s 的成员了" % name)
         else:
-            suffixes = [row["name"].rsplit("-", 1)[-1] for row in rows if row["agent"] == agent_id]
+            prefix = agent_id + "-"
+            suffixes = [row["name"][len(prefix):] for row in rows if row["name"].startswith(prefix)]
             number = max((int(suffix) for suffix in suffixes if suffix.isdecimal()), default=0) + 1
             while "%s-%d" % (agent_id, number) in names:
                 number += 1
