@@ -69,6 +69,7 @@ aihub chat
 |---|---|
 | `@claude` `@codex` `@agy` `@dsh` | 新建成员（新会话）并转发消息 |
 | `@claude:opus` 或 `@claude opus` | 新建成员并指定模型 |
+| `/new <agent> [model] [name]` | 按类型、模型和自定义名字先添加成员（如 `/new claude opus reviewer`） |
 | `@claude-1` | 发给已有成员，继续同一会话 |
 | 回复某个 agent 的消息 | 继续该成员会话（若同时 `@` 别人则转为引用） |
 | 一条消息里 `@` 多个 | 各自收到、并行执行 |

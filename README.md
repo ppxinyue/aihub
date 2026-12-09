@@ -71,6 +71,7 @@ Open `http://127.0.0.1:8765/`, create a group with a working directory, and `@me
 |---|---|
 | `@claude` `@codex` `@agy` `@dsh` | Spawn a new member (new native session) and send the message |
 | `@claude:opus` or `@claude opus` | Spawn a new member with a specific model |
+| `/new <agent> [model] [name]` | Add a named member with a chosen model before sending a task (e.g. `/new claude opus reviewer`) |
 | `@claude-1` | Continue an existing member's session |
 | Reply to an agent's message | Continue that member's session (or quote it when `@mention`ing someone else) |
 | Multiple `@mentions` in one message | Fan out to each agent in parallel |

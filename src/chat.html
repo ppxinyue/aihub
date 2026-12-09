@@ -1565,7 +1565,7 @@ body.compact .bubble { padding-top: 8px; padding-bottom: 8px; }
             <div id="reply"><svg viewBox="0 0 24 24"><path d="M9 14 4 9l5-5M4 9h10a6 6 0 0 1 6 6v4"/></svg><span id="replyText"></span><button class="icon-btn" id="replyX" style="width:22px;height:22px;border:0;box-shadow:none;background:transparent"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg></button></div>
             <div id="atts"></div>
             <div class="row">
-              <textarea id="input" rows="1" placeholder="发消息，@ 提及 agent（可粘贴或拖入图片、文件）"></textarea>
+              <textarea id="input" rows="1" placeholder="发消息，@ 提及或 /new 新建成员（可粘贴、拖入图片或文件）"></textarea>
               <button id="send" title="发送（Enter）"><svg viewBox="0 0 24 24"><path d="M21 3 10 14M21 3l-6.5 18-3.8-7.7L3 9.5 21 3z"/></svg></button>
             </div>
             <div class="bar">
@@ -2404,7 +2404,7 @@ async function send() {
 }
 function autosize() { const t = $('input'); t.style.height = 'auto'; t.style.height = Math.min(t.scrollHeight, 200) + 'px'; syncSendBtn(); }
 
-// @ 补全
+// @ 与 /new 命令补全
 function buildOpts(q) {
   const out = [], hit = s => s.toLowerCase().includes(q);
   S.members.forEach(m => { if (hit(m.name)) out.push({ ins: '@' + m.name + ' ', agent: m.agent, label: m.name, sub: modelName(m) }); });
@@ -2419,14 +2419,53 @@ function buildOpts(q) {
   });
   return out.slice(0, 80);
 }
+function buildSlashOpts(before) {
+  let m = /^\/([a-z]*)$/i.exec(before);
+  if (m) {
+    const q = m[1].toLowerCase();
+    return 'new'.startsWith(q)
+      ? { start: 0, opts: [{ ins: '/new ', label: '/new', sub: '<agent-type> [model] [name]　按类型、模型与名字新建成员', keepOpen: true }] }
+      : null;
+  }
+  m = /^\/new\s+([^\s:]*)$/i.exec(before);
+  if (m) {
+    const q = m[1].toLowerCase().replace(/^@/, ''), start = before.length - m[1].length;
+    const opts = S.agents
+      .filter(a => !q || [a.id].concat(a.aliases).some(n => n.startsWith(q)))
+      .map(a => ({ ins: a.id + ' ', agent: a.id, label: a.id, sub: `${a.label} · 默认 ${defName(a)}`, keepOpen: true }));
+    return opts.length ? { start, opts } : null;
+  }
+  m = /^\/new\s+([^\s:]+)\s+([^\s]*)$/i.exec(before);
+  if (m) {
+    const ak = m[1].toLowerCase().replace(/^@/, ''), q = m[2].toLowerCase(), start = before.length - m[2].length;
+    const a = S.agents.find(x => x.id === ak || (x.aliases || []).includes(ak));
+    if (!a) return null;
+    const opts = [];
+    if (!q || 'default'.startsWith(q)) opts.push({ ins: 'default ', agent: a.id, label: 'default', sub: `默认模型 · ${defName(a)}` });
+    a.models.forEach(mdItem => {
+      const id = mdItem.id || '', nm = mdItem.name || '';
+      if (!q || id.toLowerCase().includes(q) || nm.toLowerCase().includes(q))
+        opts.push({ ins: id + ' ', agent: a.id, label: id, sub: nm && nm !== short(id) ? nm : a.label });
+    });
+    return opts.length ? { start, opts: opts.slice(0, 80) } : null;
+  }
+  return null;
+}
 function showPop() {
-  const t = $('input'), m = /(^|[^A-Za-z0-9_@.])@([^\s@]*)$/.exec(t.value.slice(0, t.selectionStart));
-  if (!m) return hidePop();
-  S.atStart = t.selectionStart - m[2].length - 1;
-  S.opts = buildOpts(m[2].toLowerCase());
+  const t = $('input'), before = t.value.slice(0, t.selectionStart);
+  const slash = !before.includes('\n') && before.startsWith('/') ? buildSlashOpts(before) : null;
+  if (slash) {
+    S.atStart = slash.start;
+    S.opts = slash.opts;
+  } else {
+    const m = /(^|[^A-Za-z0-9_@.])@([^\s@]*)$/.exec(before);
+    if (!m) return hidePop();
+    S.atStart = t.selectionStart - m[2].length - 1;
+    S.opts = buildOpts(m[2].toLowerCase());
+  }
   if (!S.opts.length) return hidePop();
   S.optIdx = Math.min(S.optIdx, S.opts.length - 1);
-  $('pop').innerHTML = S.opts.map((o, i) => `<div class="opt ${i === S.optIdx ? 'on' : ''}" data-i="${i}">${modelIco(o.agent, 'sm', o.sub)}<span>${esc(o.label)}</span><small>${esc(o.sub)}</small></div>`).join('');
+  $('pop').innerHTML = S.opts.map((o, i) => `<div class="opt ${i === S.optIdx ? 'on' : ''}" data-i="${i}">${o.agent ? modelIco(o.agent, 'sm', o.sub) : ''}<span>${esc(o.label)}</span><small>${esc(o.sub)}</small></div>`).join('');
   $('pop').style.display = 'block';
   const on = $('pop').querySelector('.on'); if (on) on.scrollIntoView({ block: 'nearest' });
 }
@@ -2437,6 +2476,7 @@ function pick(i) {
   t.value = t.value.slice(0, S.atStart) + o.ins + t.value.slice(end);
   t.selectionStart = t.selectionEnd = S.atStart + o.ins.length;
   hidePop(); t.focus(); autosize();
+  if (o.keepOpen) { S.optIdx = 0; showPop(); }
 }
 function insertAt(name) {
   if (!S.group) return;

@@ -157,17 +157,82 @@ class ChatService:
             msg = self._insert_message(group_id, sender, kind, body, reply_to)
         self._push_message(msg)
 
-    def _create_member(self, group_id, agent_id, model):
+    def _create_member(self, group_id, agent_id, model, custom_name=None):
         rows = self.db.q("SELECT name, agent FROM gc_members WHERE group_id = ?", (group_id,))
         names = {row["name"] for row in rows}
-        suffixes = [row["name"].rsplit("-", 1)[-1] for row in rows if row["agent"] == agent_id]
-        number = max((int(suffix) for suffix in suffixes if suffix.isdecimal()), default=0) + 1
-        while "%s-%d" % (agent_id, number) in names:
-            number += 1
-        name = "%s-%d" % (agent_id, number)
+        if custom_name is not None:
+            name = str(custom_name).strip().lstrip("@").lower()
+            if not NAME_RE.match(name):
+                raise ValueError("名字只能用字母、数字、下划线和短横线，1～32 个字符")
+            if name in names:
+                raise ValueError("群里已经有叫 %s 的成员了" % name)
+        else:
+            suffixes = [row["name"].rsplit("-", 1)[-1] for row in rows if row["agent"] == agent_id]
+            number = max((int(suffix) for suffix in suffixes if suffix.isdecimal()), default=0) + 1
+            while "%s-%d" % (agent_id, number) in names:
+                number += 1
+            name = "%s-%d" % (agent_id, number)
         mid = self.db.x("INSERT INTO gc_members(group_id, name, agent, model, created_at) VALUES(?,?,?,?,?)",
                         (group_id, name, agent_id, model, now()))
         return self.get_member(mid)
+
+    def _run_new_command(self, group_id, body, available):
+        """处理 /new <agent-type> [model] [name] 命令：按指定类型、模型与名字新建群成员。"""
+        tokens = body.split()
+        if len(tokens) < 2 or len(tokens) > 4:
+            raise ValueError("用法：/new <agent类型> [模型] [名字]，例如 /new claude opus reviewer（模型填 default 或 - 用默认模型）")
+        raw_agent, _, explicit_model = tokens[1].lstrip("@").partition(":")
+        agent_key = raw_agent.lower()
+        agent = available.get(agents.ALIASES.get(agent_key, agent_key))
+        if not agent:
+            known = " / ".join(available.keys()) or "无可用 agent"
+            raise ValueError("找不到 agent 类型「%s」（可用：%s）" % (raw_agent, known))
+
+        def parse_model(token):
+            if token.lower() in ("default", "-"):
+                return None
+            resolved = agents.resolve_model(agent, token)
+            if resolved:
+                return resolved
+            if agent["free_model"]:
+                return token
+            raise ValueError("%s 没有模型「%s」" % (agent["label"], token))
+
+        model, custom_name = None, None
+        rest = tokens[2:]
+        if explicit_model:
+            if len(rest) > 1:
+                raise ValueError("用法：/new <agent>:<模型> [名字]，或 /new <agent> <模型> <名字>")
+            model = parse_model(explicit_model)
+            if rest and rest[0] != "-":
+                custom_name = rest[0]
+        elif len(rest) == 1:
+            tok = rest[0]
+            if tok.lower() in ("default", "-"):
+                model = None
+            else:
+                resolved = agents.resolve_model(agent, tok)
+                if resolved:
+                    model = resolved
+                elif "/" in tok and agent["free_model"]:
+                    model = tok
+                else:
+                    custom_name = tok
+        elif len(rest) == 2:
+            model = parse_model(rest[0])
+            if rest[1] != "-":
+                custom_name = rest[1]
+
+        with self.db.transaction():
+            mem = self._create_member(group_id, agent["id"], model, custom_name=custom_name)
+            model_label = (mem["model"] or agent.get("default") or "默认模型").split("/")[-1]
+            notice = self._insert_message(
+                group_id, "system", "system",
+                "已添加成员 @%s（%s · %s），可以直接 @%s 派活" % (mem["name"], agent["label"], model_label, mem["name"]),
+            )
+        self.push_member(mem["id"])
+        self._push_message(notice)
+        return dict(notice, member=self.member_view(mem))
 
     def rename_member(self, member_id, new_name):
         """改群成员的名字。名字要能被 @ 提及（字母、数字、_、-），群内不能重名；
@@ -272,8 +337,10 @@ class ChatService:
                 raise ValueError("有附件已不存在，请重新上传")
             if not body and not atts:
                 raise ValueError("消息不能为空")
-            quoted = msg_view(self.db.one("SELECT * FROM gc_messages WHERE id = ? AND group_id = ?", (reply_to, group_id))) if reply_to else None
             available = self.get_agents()
+            if not atts and re.match(r"^/new(?:\s|$)", body, re.IGNORECASE):
+                return self._run_new_command(group_id, body, available)
+            quoted = msg_view(self.db.one("SELECT * FROM gc_messages WHERE id = ? AND group_id = ?", (reply_to, group_id))) if reply_to else None
             with self.db.transaction():
                 body, targets, created, notes = self._parse_mentions(group_id, body, available)
                 if quoted and not targets:

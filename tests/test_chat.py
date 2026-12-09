@@ -228,3 +228,49 @@ class ChatTests(unittest.TestCase):
             finally:
                 release.set()
                 svc.close()
+
+    def test_slash_new_command_creates_named_member_and_validates_args(self):
+        # 3-arg form: /new <agent-type> <model> <name>
+        res = self.service.send_user_message(self.group, "/new gpt special Reviewer", None)
+        self.assertEqual(res["kind"], "system")
+        self.assertEqual(res["member"]["name"], "reviewer")
+        self.assertEqual(res["member"]["agent"], "codex")
+        self.assertEqual(res["member"]["model"], "org/special")
+        self.assertTrue(self.started.empty())  # /new only adds the member; does not start a turn
+
+        # Default model shorthand with custom name
+        res2 = self.service.send_user_message(self.group, "/new codex default helper-1", None)
+        self.assertEqual((res2["member"]["name"], res2["member"]["model"]), ("helper-1", None))
+
+        # 2-arg form: known model -> auto-generated name; non-model -> custom name with default model
+        res3 = self.service.send_user_message(self.group, "/new codex special", None)
+        self.assertEqual((res3["member"]["name"], res3["member"]["model"]), ("codex-1", "org/special"))
+        res4 = self.service.send_user_message(self.group, "/new codex qa-bot", None)
+        self.assertEqual((res4["member"]["name"], res4["member"]["model"]), ("qa-bot", None))
+
+        # Colon shorthand: /new agent:model name
+        res5 = self.service.send_user_message(self.group, "/new codex:special lead", None)
+        self.assertEqual((res5["member"]["name"], res5["member"]["model"]), ("lead", "org/special"))
+
+        # 1-arg form: auto name + default model
+        res6 = self.service.send_user_message(self.group, "/new codex", None)
+        self.assertEqual((res6["member"]["name"], res6["member"]["model"]), ("codex-2", None))
+
+        # Validation errors
+        with self.assertRaisesRegex(ValueError, "用法"):
+            self.service.send_user_message(self.group, "/new", None)
+        with self.assertRaisesRegex(ValueError, "找不到 agent"):
+            self.service.send_user_message(self.group, "/new unknown opus bob", None)
+        with self.assertRaisesRegex(ValueError, "已经有叫 reviewer"):
+            self.service.send_user_message(self.group, "/new codex special reviewer", None)
+        with self.assertRaisesRegex(ValueError, "名字只能用"):
+            self.service.send_user_message(self.group, "/new codex special bad!name", None)
+
+        # Subsequent @reviewer routes directly to the created member
+        with self.service.subscribe() as events:
+            self.service.send_user_message(self.group, "@reviewer check this", None)
+            member, prompt = self.started.get(timeout=5)
+            self.assertEqual((member["name"], member["model"]), ("reviewer", "org/special"))
+            self.assertIn("check this", prompt)
+            self.finish.set()
+            self.wait_idle(events, member["id"])
