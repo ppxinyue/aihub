@@ -1,0 +1,4 @@
+# dsh bundle patch: register aihub-chat plugin in profile
+- insert:
+    - id: aihub-chat
+      name: 'aihub-chat'

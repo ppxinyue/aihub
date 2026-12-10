@@ -1,8 +1,9 @@
 {
   "name": "aihub-chat",
-  "version": "1.1.0",
-  "description": "A local hub for the AI coding agents on your machine (Claude Code, Codex, Antigravity): shared notes + mailbox over MCP, and a group-chat web UI to hand out work with @mentions.",
+  "version": "1.2.0",
+  "description": "A local hub for the AI coding agents on your machine (Claude Code, Codex, Antigravity, DeepSeek Harness): shared notes + mailbox over MCP, a group-chat web UI, and a DeepSeek Harness plugin.",
   "license": "MIT",
+  "main": "src/dsh/index.mjs",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/ppxinyue/aihub.git"
@@ -14,10 +15,18 @@
   "bin": {
     "aihub": "src/npm/aihub.js"
   },
+  "exports": {
+    ".": "./src/dsh/index.mjs",
+    "./client": "./src/dsh/client.js",
+    "./cordis.patch.yml": "./cordis.patch.yml",
+    "./package.json": "./package.json"
+  },
   "files": [
     "LICENSE",
     "README.zh-CN.md",
+    "cordis.patch.yml",
     "src/npm/aihub.js",
+    "src/dsh/*",
     "src/*.py",
     "src/chat.html",
     "src/aihub_runtime/*.py",
@@ -25,7 +34,30 @@
     "docs/"
   ],
   "engines": {
-    "node": ">=14"
+    "node": ">=14",
+    "dsh": ">=0.2.0 <0.3.0"
+  },
+  "peerDependencies": {
+    "@deepseek-ai/dsh-tools": "*"
+  },
+  "peerDependenciesMeta": {
+    "@deepseek-ai/dsh-tools": {
+      "optional": true
+    }
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-sidebar-right",
+        "@deepseek-ai/dsh-client-ui-sidebar",
+        "@deepseek-ai/dsh-client-ui-layout",
+        "@deepseek-ai/dsh-client-ui-conversation"
+      ]
+    }
   },
   "os": [
     "darwin",
@@ -38,6 +70,11 @@
     "mcp",
     "claude-code",
     "codex",
+    "antigravity",
+    "deepseek",
+    "harness",
+    "dsh",
+    "dsh-plugin",
     "multi-agent"
   ]
 }

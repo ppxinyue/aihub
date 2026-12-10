@@ -48,6 +48,19 @@ aihub chat
 
 只想临时试用：`npx aihub-chat@latest chat`。
 
+### 方式三：安装为 DeepSeek Harness（`dsh`）插件
+
+安装后会在 DeepSeek Harness 左侧导航直接嵌入完整的 **aihub** 多 Agent 工作群，右侧栏提供共享笔记 / 留言 / 待办快捷面板，并为 DSH 注册原生的 `aihub_*` 工具：
+
+- **DeepSeek Harness 桌面版（0.2.x）**：
+  1. 打开 Harness，进入插件安装界面。
+  2. 输入 `aihub-chat`，点击安装。
+  3. 完全退出 Harness 后重新打开，左侧导航出现 **aihub** 即安装完成。
+- **DeepSeek Harness 命令行（`web` / `tui` profile）**：
+  ```bash
+  dsh plugin --profile web add aihub-chat@latest
+  ```
+
 <details>
 <summary>没有 Node.js？用 git 安装</summary>
 

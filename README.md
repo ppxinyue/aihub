@@ -50,6 +50,19 @@ aihub chat
 
 Or try without installing globally: `npx aihub-chat@latest chat`.
 
+### Option 3: Install as a DeepSeek Harness (`dsh`) plugin
+
+Embeds the full **aihub** multi-agent group chat in DeepSeek Harness's left sidebar, adds a right-sidebar panel for shared notes / inbox / todos, and registers native `aihub_*` tools directly inside DSH:
+
+- **DeepSeek Harness Desktop (0.2.x):**
+  1. Open DeepSeek Harness and go to the **Plugins** install screen.
+  2. Enter `aihub-chat` and click **Install**.
+  3. Fully quit and reopen DeepSeek Harness — **aihub** appears in the left sidebar.
+- **DeepSeek Harness CLI (`web` / `tui` profile):**
+  ```bash
+  dsh plugin --profile web add aihub-chat@latest
+  ```
+
 <details>
 <summary>No Node.js? Install with git</summary>
 

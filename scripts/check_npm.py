@@ -33,7 +33,14 @@ def check(root):
     all_files = {file["path"] for file in packed["files"]}
     runtime = {"package.json", "src/chat.html", "hooks/ai-sound.sh"}
     runtime.update(p.relative_to(ROOT).as_posix() for p in (ROOT / "src").rglob("*.py"))
-    expected = runtime | {manifest["bin"]["aihub"], "LICENSE", "README.md", "README.zh-CN.md"}
+    expected = runtime | {
+        manifest["bin"]["aihub"],
+        "LICENSE",
+        "README.md",
+        "README.zh-CN.md",
+        "cordis.patch.yml",
+    }
+    expected.update(p.relative_to(ROOT).as_posix() for p in (ROOT / "src" / "dsh").glob("*") if p.is_file())
     expected.update(p.relative_to(ROOT).as_posix() for p in (ROOT / "docs").rglob("*.md"))
     if all_files != expected:
         raise AssertionError("Missing package files: %s\nUnexpected package files: %s" %
