@@ -196,6 +196,9 @@ class Handler(BaseHTTPRequestHandler):
             if m:
                 self.service.sessions.stop(int(m.group(1)))
                 return self.send_json({"ok": True})
+            m = re.match(r"^/api/messages/(\d+)/recall$", path)
+            if m:
+                return self.send_json(self.service.recall_message(int(m.group(1))))
             self.send_json({"error": "not found"}, 404)
         except ValueError as e:
             self.close_connection = True

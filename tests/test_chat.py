@@ -334,3 +334,57 @@ class ChatTests(unittest.TestCase):
             self.assertIn("/Users/demo/app.py", prompt)
             self.finish.set()
             self.wait_idle(events, member3["id"])
+
+    def test_recall_message_cancels_running_and_queued_turns_and_updates_db(self):
+        with self.service.subscribe() as events:
+            # Recall a running user message -> cancels the running turn
+            m1 = self.service.send_user_message(self.group, "@codex wait-for-stop first", None)
+            member, _ = self.started.get(timeout=5)
+            # Queue a second and third message; recall the queued second one before releasing
+            m2 = self.service.send_user_message(self.group, "@codex-1 queued-to-cancel", None)
+            m3 = self.service.send_user_message(self.group, "@codex-1 keep-me", None)
+            res2 = self.service.recall_message(m2["id"])
+            self.assertEqual(res2["original_kind"], "user")
+            self.assertIn("queued-to-cancel", res2["original_body"])
+            self.assertEqual(res2["cancelled"], ["codex-1"])
+            self.assertIn("你撤回了一条消息", res2["message"]["body"])
+            self.assertIn("@codex-1", res2["message"]["body"])
+
+            # Now recall the currently running m1 -> cancels m1, then m3 should still run!
+            self.finish.set()
+            res1 = self.service.recall_message(m1["id"])
+            self.assertEqual(res1["cancelled"], ["codex-1"])
+            resumed, prompt3 = self.started.get(timeout=5)
+            self.assertEqual(resumed["id"], member["id"])
+            self.assertIn("keep-me", prompt3)
+            self.wait_idle(events, member["id"])
+
+            # Recall the agent's reply to m3
+            msgs = self.service.group_detail(self.group)["messages"]
+            agent_reply = next(x for x in msgs if x["kind"] == "agent" and x["reply_to"] == m3["id"])
+            res_ag = self.service.recall_message(agent_reply["id"])
+            self.assertEqual(res_ag["original_kind"], "agent")
+            self.assertEqual(res_ag["message"]["kind"], "system")
+            self.assertIn("已撤回 codex-1 的一条消息", res_ag["message"]["body"])
+
+            # Cannot recall system/already-recalled or missing messages
+            with self.assertRaisesRegex(ValueError, "系统提示不能撤回"):
+                self.service.recall_message(m1["id"])
+            with self.assertRaisesRegex(ValueError, "消息不存在"):
+                self.service.recall_message(999999)
+
+            # Verify HTTP route POST /api/messages/<id>/recall works
+            server = Server(("127.0.0.1", 0), self.service)
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            self.addCleanup(lambda: (server.shutdown(), server.server_close(), thread.join(5)))
+            conn = http.client.HTTPConnection("127.0.0.1", server.server_address[1], timeout=5)
+            try:
+                conn.request("POST", "/api/messages/%d/recall" % m3["id"], b"{}", {"X-AIHub": "1"})
+                resp = conn.getresponse()
+                body = json.loads(resp.read().decode("utf-8"))
+                self.assertEqual(resp.status, 200)
+                self.assertTrue(body["ok"])
+                self.assertEqual(body["message"]["kind"], "system")
+            finally:
+                conn.close()

@@ -777,6 +777,10 @@ main::before {
 .acts button:hover { background: var(--soft); color: var(--text); }
 .acts button:active { transform: scale(0.94); }
 .acts button.copied, .code-copy.copied, .mem .ops button.copied { color: var(--codex); }
+.acts button.confirming { background: color-mix(in srgb, var(--warn, #dc2626) 12%, transparent); color: var(--warn, #dc2626); font-weight: 560; }
+.acts button.confirming:hover { background: color-mix(in srgb, var(--warn, #dc2626) 18%, transparent); color: var(--warn, #dc2626); }
+.sys .reedit-btn { margin-left: 8px; padding: 0 4px; font-size: 11.5px; color: var(--accent); font-weight: 540; vertical-align: baseline; }
+.sys .reedit-btn:hover { text-decoration: underline; }
 
 .bubble {
   background: var(--panel-solid);
@@ -2122,6 +2126,19 @@ function syncWorkClockTimer() {
   }
 }
 const WORK_TRACE_OPEN = new Set();
+const RECALLED_BODY = new Map();
+function applyRecalledMessage(msg) {
+  if (!msg) return;
+  const idx = S.messages.findIndex(x => x.id === msg.id);
+  if (idx >= 0) S.messages[idx] = msg;
+  if (S.replyTo === msg.id) setReply(null);
+  const node = $('m' + msg.id);
+  if (node) node.outerHTML = msgHtml(msg, false);
+  for (const q of document.querySelectorAll(`.quote[data-jump="${msg.id}"]`)) {
+    q.innerHTML = `<b>系统</b>${esc(msg.body)}`;
+  }
+  applyMsgFold();
+}
 function renderMembers() {
   $('mCount').textContent = S.members.length ? `(${S.members.length})` : '(0)';
   $('members').innerHTML = S.members.length
@@ -2132,7 +2149,10 @@ function renderMembers() {
   renderWorking();
 }
 function msgHtml(m, animate) {
-  if (m.kind === 'system') return `<div class="sys ${/出错|失败/.test(m.body) ? 'err' : ''}" id="m${m.id}"><span>${esc(m.body)}</span></div>`;
+  if (m.kind === 'system') {
+    const reedit = RECALLED_BODY.has(m.id) ? `<button type="button" class="reedit-btn" data-reedit="${m.id}">重新编辑</button>` : '';
+    return `<div class="sys ${/出错|失败/.test(m.body) ? 'err' : ''}" id="m${m.id}"><span>${esc(m.body)}${reedit}</span></div>`;
+  }
   const mem = memberOf(m.sender), mine = m.kind === 'user';
   const brand = mem ? (brandOf(mem.agent, mem.model) || mem.agent) : '';
   const q = m.reply_to && S.messages.find(x => x.id === m.reply_to);
@@ -2146,7 +2166,7 @@ function msgHtml(m, animate) {
     <div class="col"><div class="meta">${mine ? '' : `<b>${esc(m.sender)}</b>${mem ? '<span class="model-tag">' + esc(modelName(mem)) + '</span>' : ''}`}
       <span class="time">${esc(m.created_at.slice(11, 16))}</span></div>
       <div class="bubble">${quote}${m.body ? `<div class="body">${md(m.body)}</div>` : ''}${files ? `<div class="files">${files}</div>` : ''}</div>
-      <div class="msg-foot"><span class="acts"><button data-reply="${m.id}">回复</button><button data-copymsg="${m.id}">复制</button></span></div></div></div>`;
+      <div class="msg-foot"><span class="acts"><button data-reply="${m.id}">回复</button><button data-copymsg="${m.id}">复制</button><button data-recall="${m.id}">撤回</button></span></div></div></div>`;
 }
 function nearBottom() { const b = $('msgs'); return b.scrollHeight - b.scrollTop - b.clientHeight < 140; }
 function toBottom() { const b = $('msgs'); b.scrollTop = b.scrollHeight; }
@@ -2341,6 +2361,10 @@ function onEvent(e) {
     }
     if (S.replyTo) setReply(S.replyTo, { autoAt: false });
     renderMembers(); renderMessages();
+    return;
+  }
+  if (e.type === 'message_recalled') {
+    applyRecalledMessage(e.message);
     return;
   }
   if (e.type === 'member') {
@@ -3202,12 +3226,42 @@ document.body.addEventListener('click', async e => {
     renderWorking();
     return;
   }
-  const el = e.target.closest('[data-reply],[data-copymsg],[data-copy],[data-copycode],[data-at],[data-rename],[data-stop],[data-jump],[data-new],[data-theme-set],[data-rmatt],[data-prevatt],[data-pick]');
+  const el = e.target.closest('[data-reply],[data-copymsg],[data-recall],[data-reedit],[data-copy],[data-copycode],[data-at],[data-rename],[data-stop],[data-jump],[data-new],[data-theme-set],[data-rmatt],[data-prevatt],[data-pick]');
   if (!el) return;
   const d = el.dataset;
   if (d.rmatt) { const hit = S.atts.find(a => a.key === +d.rmatt); revokeAtt(hit); S.atts = S.atts.filter(a => a.key !== +d.rmatt); renderAtts(); }
   else if (d.prevatt) { await openAttPreview(+d.prevatt); }
   else if (d.reply) { setReply(+d.reply); $('input').focus(); }
+  else if (d.recall) {
+    const id = +d.recall;
+    if (!el.classList.contains('confirming')) {
+      el.classList.add('confirming');
+      el.textContent = '确认撤回';
+      clearTimeout(el._rcT);
+      el._rcT = setTimeout(() => { el.classList.remove('confirming'); el.textContent = '撤回'; }, 3500);
+      return;
+    }
+    clearTimeout(el._rcT);
+    el.disabled = true;
+    try {
+      const res = await api(`/api/messages/${id}/recall`, {});
+      if (res.original_kind === 'user' && res.original_body) RECALLED_BODY.set(id, res.original_body);
+      applyRecalledMessage(res.message);
+      toast(res.cancelled && res.cancelled.length ? `已撤回并取消 ${res.cancelled.map(n => '@' + n).join('、')}` : '已撤回');
+    } catch (err) {
+      el.disabled = false;
+      el.classList.remove('confirming');
+      el.textContent = '撤回';
+      toast('撤回失败：' + err.message);
+    }
+  }
+  else if (d.reedit) {
+    const txt = RECALLED_BODY.get(+d.reedit);
+    if (!txt) return;
+    const t = $('input');
+    t.value = t.value.trim() ? t.value.trimEnd() + '\n' + txt : txt;
+    t.focus(); t.selectionStart = t.selectionEnd = t.value.length; autosize();
+  }
   else if (d.copymsg) { await navigator.clipboard.writeText(S.messages.find(m => m.id === +d.copymsg).body); flashCopied(el); if (FX.isActive()) FX.burstEl(el, { color: 'codex', count: 8, speed: 2.2, size: 1.6 }); toast('已复制'); }
   else if (d.copycode) { const code = el.closest('.codeblock').querySelector('code'); if (code) { await navigator.clipboard.writeText(code.textContent); flashCopied(el); if (FX.isActive()) FX.burstEl(el, { color: 'codex', count: 8, speed: 2.2, size: 1.6 }); toast('已复制代码'); } }
   else if (d.copy) { await navigator.clipboard.writeText(d.copy); if (el.tagName === 'BUTTON' && !el.classList.contains('file-ref')) flashCopied(el); if (FX.isActive()) FX.burstEl(el, { color: 'codex', count: 8, speed: 2.0, size: 1.6 }); toast('已复制'); }

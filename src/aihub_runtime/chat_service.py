@@ -435,6 +435,41 @@ class ChatService:
                 self.sessions.submit(t["id"], build_prompt(group, t, msg, quoted, all_members), msg["id"])
             return msg
 
+    def recall_message(self, message_id):
+        """撤回一条用户或 agent 消息：原位转为系统撤回提示，并取消由该消息触发的运行中/排队中任务。"""
+        with self._dispatch_lock:
+            row = self.db.one("SELECT * FROM gc_messages WHERE id = ?", (message_id,))
+            if not row:
+                raise ValueError("消息不存在")
+            if row["kind"] == "system":
+                raise ValueError("系统提示不能撤回")
+            cancelled_ids = self.sessions.cancel_trigger(message_id) if row["kind"] == "user" else []
+            cancelled_names = []
+            for mid in cancelled_ids:
+                m = self.db.one("SELECT name FROM gc_members WHERE id = ?", (mid,))
+                if m:
+                    cancelled_names.append(m["name"])
+            if row["kind"] == "user":
+                text = "你撤回了一条消息"
+                if cancelled_names:
+                    text += "（已取消 %s）" % "、".join("@" + n for n in cancelled_names)
+            else:
+                text = "已撤回 %s 的一条消息" % row["sender"]
+            with self.db.transaction():
+                self.db.x(
+                    "UPDATE gc_messages SET sender = 'system', kind = 'system', body = ?, attachments = NULL WHERE id = ?",
+                    (text, message_id),
+                )
+                updated = msg_view(self.db.one("SELECT * FROM gc_messages WHERE id = ?", (message_id,)))
+            self.broadcast({"type": "message_recalled", "group_id": row["group_id"], "message": updated})
+            return {
+                "ok": True,
+                "message": updated,
+                "original_body": row["body"],
+                "original_kind": row["kind"],
+                "cancelled": cancelled_names,
+            }
+
     def create_group(self, name, cwd, perm):
         name = (name or "").strip()
         if not name:

@@ -62,6 +62,30 @@ class Sessions:
         if worker:
             self.service.push_member(member_id)
 
+    def cancel_trigger(self, trigger_id):
+        """Cancel queued or currently running turns triggered by trigger_id."""
+        to_terminate = []
+        affected = []
+        with self._lock:
+            for mid, worker in list(self._workers.items()):
+                removed = False
+                if worker.jobs:
+                    kept = deque(job for job in worker.jobs if job[1] != trigger_id)
+                    if len(kept) != len(worker.jobs):
+                        worker.jobs = kept
+                        removed = True
+                running_match = worker.turn is not None and worker.trigger_id == trigger_id
+                if running_match:
+                    worker.turn.cancelled.set()
+                    to_terminate.append(worker.turn)
+                if removed or running_match:
+                    affected.append(mid)
+        for turn in to_terminate:
+            turn.terminate()
+        for mid in affected:
+            self.service.push_member(mid)
+        return affected
+
     def close(self):
         with self._lock:
             self._closing = True
