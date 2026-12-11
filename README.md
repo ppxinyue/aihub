@@ -87,6 +87,7 @@ Open `http://127.0.0.1:8765/`, create a group with a working directory, and `@me
 | `@claude-1` | Continue an existing member's session |
 | Reply to an agent's message | Continue that member's session (or quote it when `@mention`ing someone else) |
 | Multiple `@mentions` in one message | Fan out to each agent in parallel |
+| Agent `@mentions` another member | Automatically relays to that group member (ignores code/quotes, with configurable max-hop loop guard in Settings) |
 
 Aliases: `@cc` → claude · `@gpt` `@chatgpt` `@openai` → codex · `@gemini` `@antigravity` `@google` → agy · `@ds` `@deepseek` → dsh.
 

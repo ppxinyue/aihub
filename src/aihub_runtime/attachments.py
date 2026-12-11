@@ -77,14 +77,15 @@ def quote_lines(text, limit=20000):
     return "\n".join("> " + line for line in text.splitlines())
 
 
-def build_prompt(group, member, msg, quoted, all_members):
+def build_prompt(group, member, msg, quoted, all_members, hop=0, max_hops=6):
     parts = []
     if not member["session_id"]:
         others = [m["name"] for m in all_members if m["id"] != member["id"]]
         parts.append(
             "你被拉进了一个多 agent 工作群「%s」，你在群里的名字是 %s。"
-            "用户会在群里 @%s 给你派活，或者回复你的消息继续对话。"
+            "用户或群内其他成员会在群里 @%s 给你派活，或者回复你的消息继续对话。"
             "你这一轮的最终回复会被原样转发回群里，群里看不到你的中间过程，所以最终回复要自包含、说清结果。"
+            "如需请群内其他已有成员继续处理或评审，可在最终回复正文中直接 @成员名（会自动转发给对方；若只是提及名字而不希望触发对方，请用反引号包裹如 `@成员名`）。"
             "工作目录：%s。%s"
             % (group["name"], member["name"], member["name"], group["cwd"],
                "群里的其他成员：%s。" % "、".join(others) if others else ""))
@@ -99,6 +100,11 @@ def build_prompt(group, member, msg, quoted, all_members):
             if quoted.get("attachments"):
                 text += "\n被引用消息的附件（本机路径）：\n" + attachment_lines(group, quoted["attachments"])
             parts.append(text)
+    if msg.get("kind") == "agent" and hop > 0:
+        parts.append(
+            "（这是群成员 %s @你触发的协作接力，当前第 %d/%d 轮；如果问题已解决或等待用户拍板，请直接给出结论，不要再 @其他成员）"
+            % (msg["sender"], hop, max_hops)
+        )
     text = "[群消息 #%d · 来自 %s · 你是 %s]\n%s" % (msg["id"], msg["sender"], member["name"], msg["body"])
     if msg.get("attachments"):
         text = text.rstrip("\n") + ("\n\n这条消息带了 %d 个附件，已保存在本机，请按路径直接读取（图片就用看图/读文件工具打开）：\n%s"

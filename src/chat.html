@@ -1016,6 +1016,18 @@ main::before {
   padding: 1px 8px;
   border-radius: 99px;
 }
+.relay-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 540;
+  color: var(--accent);
+  background: var(--accent-soft);
+  padding: 1px 7px;
+  border-radius: 99px;
+}
 .stopped-dot { width: 7px; height: 7px; border-radius: 2px; background: var(--warn, #d97706); margin-top: 6px; flex: none; }
 .msg.stopped .act-text { flex: 1; min-width: 0; font-family: var(--font-mono); font-size: 12px; line-height: 1.55; overflow-wrap: anywhere; }
 .stopped-empty { font-size: 12px; color: var(--faint); font-style: italic; }
@@ -1700,6 +1712,11 @@ body.compact .bubble { padding-top: 8px; padding-bottom: 8px; }
     <div class="setctl"><select id="sPerm"><option value="standard">标准权限</option><option value="full">完全放开</option></select></div>
   </div>
   <div class="setrow">
+    <div><b>Agent 互 @ 协作</b><small>允许 agent 在回复正文 @群内其他成员接力；设上限防死循环</small></div>
+    <div class="setctl"><label class="sw"><input type="checkbox" id="sAgentMention"><i></i><span>开启</span></label>
+      <select id="sAgentHops"><option value="2">最多 2 轮</option><option value="4">最多 4 轮</option><option value="6">最多 6 轮</option><option value="10">最多 10 轮</option><option value="20">最多 20 轮</option></select></div>
+  </div>
+  <div class="setrow">
     <div><b>未读提示</b><small>标签页标题与群名上的未读徽标</small></div>
     <div class="setctl"><label class="sw"><input type="checkbox" id="sUnread"><i></i><span>开启</span></label>
       <button class="btn ghost" id="sClearRead">全部标记为已读</button></div>
@@ -2190,7 +2207,13 @@ function msgHtml(m, animate) {
   const files = (m.attachments || []).map(a => a.image
     ? `<a class="img" href="${fileUrl(m.group_id, a)}" target="_blank" title="${esc(a.name)}"><img src="${fileUrl(m.group_id, a)}" alt="${esc(a.name)}"></a>`
     : `<a class="file" href="${fileUrl(m.group_id, a)}" download="${esc(a.name)}">${CLIP}<span>${esc(a.name)}</span><small>${fmtSize(a.size)}</small></a>`).join('');
-  let stoppedClock = '', stoppedBlock = '';
+  let stoppedClock = '', stoppedBlock = '', relayBadges = '';
+  if (!stopped && m.kind === 'agent') {
+    if (Number(meta.hop) > 0) relayBadges += `<span class="relay-pill" title="由群内其他成员 @触发的接力回复">接力 #${Number(meta.hop)}</span>`;
+    if (Array.isArray(meta.forwarded_to) && meta.forwarded_to.length) {
+      relayBadges += `<span class="relay-pill" title="已自动转发给群内成员">→ ${esc(meta.forwarded_to.map(n => '@' + n).join(' '))}</span>`;
+    }
+  }
   if (stopped) {
     const startPart = meta.started_at ? `${esc(meta.started_at.slice(11, 19))} 开始` : '';
     const durPart = meta.elapsed != null ? `耗时 ${fmtDuration(meta.elapsed)}` : '';
@@ -2214,7 +2237,7 @@ function msgHtml(m, animate) {
   return `<div class="msg ${mine ? 'user' : ''}${stopped ? ' stopped' : ''}${animate ? ' enter' : ''}" id="m${m.id}">
     <div class="av ${brand}" title="${esc(mine ? '我' : m.sender)}">${mine ? '我' : brandSvg(mem && mem.agent, mem && mem.model, m.sender.slice(0, 2).toUpperCase())}</div>
     <div class="col"><div class="meta">${mine ? '' : `<b>${esc(m.sender)}</b>${mem ? '<span class="model-tag">' + esc(modelName(mem)) + '</span>' : ''}`}
-      <span class="time">${esc(m.created_at.slice(11, 16))}</span>${stoppedClock}</div>
+      <span class="time">${esc(m.created_at.slice(11, 16))}</span>${stoppedClock}${relayBadges}</div>
       <div class="bubble">${quote}${stoppedBlock}${bodyBlock}${files ? `<div class="files">${files}</div>` : ''}</div>
       <div class="msg-foot"><span class="acts"><button data-reply="${m.id}">回复</button><button data-copymsg="${m.id}">复制</button><button data-recall="${m.id}">撤回</button></span></div></div></div>`;
 }
@@ -2839,6 +2862,8 @@ function openSettings() {
   $('sShowArchived').checked = !!SETTINGS.showArchived;
   $('sShowHidden').checked = !!SETTINGS.showHidden;
   $('sPerm').value = SETTINGS.defaultPerm || 'standard';
+  $('sAgentMention').checked = SETTINGS.agentMention !== false;
+  $('sAgentHops').value = String(SETTINGS.agentMaxHops || 6);
   $('sUnread').checked = SETTINGS.unread !== false;
   const arch = S.groups.filter(g => g.archived_at).length, hid = S.groups.filter(g => g.hidden_at).length;
   $('setNote').textContent = `当前 ${S.groups.length} 个工作群，其中归档 ${arch} 个、隐藏 ${hid} 个。这些设置属于整个 aihub 服务，存在服务端数据库里，所有工作群、所有浏览器共用。`;
@@ -2862,6 +2887,8 @@ $('sFoldLines').onchange = () => saveSettings({ foldLines: +$('sFoldLines').valu
 $('sShowArchived').onchange = () => saveSettings({ showArchived: $('sShowArchived').checked });
 $('sShowHidden').onchange = () => saveSettings({ showHidden: $('sShowHidden').checked });
 $('sPerm').onchange = () => saveSettings({ defaultPerm: $('sPerm').value });
+$('sAgentMention').onchange = () => saveSettings({ agentMention: $('sAgentMention').checked });
+$('sAgentHops').onchange = () => saveSettings({ agentMaxHops: +$('sAgentHops').value });
 $('sUnread').onchange = () => saveSettings({ unread: $('sUnread').checked });
 $('sClearRead').onclick = () => {
   for (const g of S.groups) { const m = gm(g.id); readMap[g.id] = Math.max(readMap[g.id] || 0, m.lastMsgId || 0); m.unread = 0; m.hasError = false; }

@@ -469,3 +469,84 @@ class ChatTests(unittest.TestCase):
                     self.assertIn("你撤回了一条消息", after_msgs[-1]["body"])
             finally:
                 svc.close()
+
+    def test_agent_to_agent_mentions_relay_strip_code_and_enforce_hop_limit(self):
+        prompts = queue.Queue()
+
+        def scripted_turn(agent, member, group, prompt, act, save_session, cancellation):
+            prompts.put((member["name"], prompt))
+            if member["name"] == "alpha":
+                if "start-code-test" in prompt:
+                    # Mentions inside code blocks / inline code / quotes / self / non-members must NOT trigger
+                    return (
+                        "```python\n# @beta in fenced code\n```\n"
+                        "Inline `@beta` and self @alpha and unknown @codex\n"
+                        "> @beta in quote\n"
+                        "All done without real mention."
+                    ), ""
+                if "start-relay" in prompt or "bounce-back" in prompt:
+                    return "Passing to @beta (and duplicate @beta) please review", ""
+            if member["name"] == "beta":
+                if "please review" in prompt:
+                    return "Found one nit, bounce-back to @alpha", ""
+            return "done", ""
+
+        with tempfile.TemporaryDirectory(prefix="aihub a2a ") as directory:
+            root = Path(directory)
+            fake = {"id": "codex", "label": "Codex", "bin": "fake-codex", "default": None,
+                    "models": [], "free_model": True, "aliases": []}
+            svc = ChatService(root / "test.db", str(root / "groups"), {"codex": fake}, run_turn=scripted_turn)
+            try:
+                gid = svc.create_group("a2a-group", "", "standard")["id"]
+                svc.send_user_message(gid, "/new codex default alpha", None)
+                svc.send_user_message(gid, "/new codex default beta", None)
+                svc.save_settings({"agentMention": True, "agentMaxHops": 2})
+
+                # 1. Mentions inside code/quotes/self/unknown must not trigger beta
+                svc.send_user_message(gid, "@alpha start-code-test", None)
+                who, _ = prompts.get(timeout=5)
+                self.assertEqual(who, "alpha")
+                # Wait briefly until alpha is idle and verify beta never ran
+                for _ in range(40):
+                    if all(m["state"] == "idle" for m in svc.group_detail(gid)["members"]):
+                        break
+                    threading.Event().wait(0.05)
+                self.assertTrue(prompts.empty())
+
+                # 2. Real agent-to-agent relay stops cleanly at agentMaxHops=2
+                # hop 0: alpha -> hop 1: beta -> hop 2: alpha -> tries hop 3 (blocked!)
+                svc.send_user_message(gid, "@alpha start-relay", None)
+                seq = []
+                for _ in range(3):
+                    seq.append(prompts.get(timeout=5))
+                self.assertEqual([w for w, _ in seq], ["alpha", "beta", "alpha"])
+                self.assertIn("第 1/2 轮", seq[1][1])
+                self.assertIn("第 2/2 轮", seq[2][1])
+                for _ in range(40):
+                    if all(m["state"] == "idle" for m in svc.group_detail(gid)["members"]):
+                        break
+                    threading.Event().wait(0.05)
+                self.assertTrue(prompts.empty())
+
+                msgs = svc.group_detail(gid)["messages"]
+                self.assertEqual(msgs[-1]["kind"], "system")
+                self.assertIn("已达到连续 Agent 互 @ 上限（2 轮）", msgs[-1]["body"])
+                self.assertIn("@beta", msgs[-1]["body"])
+                relayed_alpha = next(m for m in msgs if m["sender"] == "alpha" and m["meta"].get("forwarded_to") == ["beta"])
+                self.assertEqual(relayed_alpha["meta"]["forwarded_to"], ["beta"])
+                beta_reply = next(m for m in msgs if m["sender"] == "beta")
+                self.assertEqual(beta_reply["meta"].get("hop"), 1)
+                self.assertEqual(beta_reply["meta"].get("forwarded_to"), ["alpha"])
+
+                # 3. Disabling agentMention stops forwarding altogether
+                svc.save_settings({"agentMention": False})
+                svc.send_user_message(gid, "@alpha start-relay", None)
+                who2, _ = prompts.get(timeout=5)
+                self.assertEqual(who2, "alpha")
+                for _ in range(40):
+                    if all(m["state"] == "idle" for m in svc.group_detail(gid)["members"]):
+                        break
+                    threading.Event().wait(0.05)
+                self.assertTrue(prompts.empty())
+            finally:
+                svc.close()

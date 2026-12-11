@@ -19,6 +19,17 @@ from .storage import ChatStore
 
 MENTION_RE = re.compile(r"(?<![A-Za-z0-9_@.])@([A-Za-z0-9_\-]+)(?::([^\s，。、；;,]+))?")
 MODEL_TOKEN_RE = re.compile(r"[ \t]+([^\s，。、；;,@]+)")
+FENCED_CODE_RE = re.compile(r"(?m)^[ \t]*(`{3,}|~{3,})[^\n]*\n[\s\S]*?(?:^[ \t]*\1[ \t]*$|\Z)")
+INLINE_CODE_RE = re.compile(r"`[^`\n]+`")
+BLOCKQUOTE_RE = re.compile(r"(?m)^[ \t]*>.*$")
+DEFAULT_AGENT_MAX_HOPS = 6
+
+
+def strip_non_prose(text):
+    """去掉围栏代码块、行内代码与引用行，避免把文档/代码/引用里的 @ 误判为 agent 互 @。"""
+    cleaned = FENCED_CODE_RE.sub("", text or "")
+    cleaned = INLINE_CODE_RE.sub("", cleaned)
+    return BLOCKQUOTE_RE.sub("", cleaned)
 
 NAME_RE = re.compile(r"^[A-Za-z0-9_\-]{1,32}$")
 MAX_TODO_LEN = 2000
@@ -163,6 +174,71 @@ class ChatService:
                 return  # 群已删除，丢弃此前启动的任务输出。
             msg = self._insert_message(group_id, sender, kind, body, reply_to, meta=meta)
         self._push_message(msg)
+        return msg
+
+    def _agent_mention_policy(self):
+        settings = self.get_settings()
+        enabled = settings.get("agentMention", True) is not False
+        try:
+            max_hops = int(settings.get("agentMaxHops", DEFAULT_AGENT_MAX_HOPS))
+        except (TypeError, ValueError):
+            max_hops = DEFAULT_AGENT_MAX_HOPS
+        return enabled, max(1, min(50, max_hops))
+
+    def _find_agent_targets(self, group_id, sender_name, body):
+        """在 agent 回复的正文中匹配群内其他已有成员的 @ 提及（不新建成员、不匹配自己）。"""
+        members = {m["name"].lower(): m for m in self.db.q("SELECT * FROM gc_members WHERE group_id = ?", (group_id,))}
+        self_key = (sender_name or "").lower()
+        targets, seen = [], set()
+        for m in MENTION_RE.finditer(strip_non_prose(body)):
+            if m.group(2):
+                continue
+            key = m.group(1).lower()
+            if key == self_key or key in seen or key not in members:
+                continue
+            seen.add(key)
+            targets.append(members[key])
+        return targets
+
+    def post_agent_reply(self, group_id, member, body, reply_to=None, hop=0):
+        """写入 agent 回复；若正文中 @ 了群内其他已有成员，按防循环上限自动转发接力。"""
+        with self._dispatch_lock:
+            group = self.get_group(group_id)
+            if not group:
+                return None
+            enabled, max_hops = self._agent_mention_policy()
+            targets = self._find_agent_targets(group_id, member["name"], body) if enabled else []
+            next_hop = hop + 1
+            hit_limit = bool(targets) and next_hop > max_hops
+            forward = [] if hit_limit else targets
+            meta = {}
+            if hop > 0:
+                meta["hop"] = hop
+            if forward:
+                meta["forwarded_to"] = [t["name"] for t in forward]
+            with self.db.transaction():
+                msg = self._insert_message(group_id, member["name"], "agent", body, reply_to, meta=meta or None)
+                limit_notice = None
+                if hit_limit:
+                    who = "、".join("@" + t["name"] for t in targets)
+                    limit_notice = self._insert_message(
+                        group_id, "system", "system",
+                        "已达到连续 Agent 互 @ 上限（%d 轮），未继续转发给 %s（可手动回复继续，或在设置中调整上限）" % (max_hops, who),
+                        msg["id"],
+                    )
+            self._push_message(msg)
+            if limit_notice:
+                self._push_message(limit_notice)
+            if forward:
+                all_members = self.db.q("SELECT * FROM gc_members WHERE group_id = ?", (group_id,))
+                for t in forward:
+                    self.sessions.submit(
+                        t["id"],
+                        build_prompt(group, t, msg, None, all_members, hop=next_hop, max_hops=max_hops),
+                        msg["id"],
+                        hop=next_hop,
+                    )
+            return msg
 
     def _create_member(self, group_id, agent_id, model, custom_name=None):
         rows = self.db.q("SELECT name, agent FROM gc_members WHERE group_id = ?", (group_id,))
@@ -450,7 +526,7 @@ class ChatService:
                 raise ValueError("消息不存在")
             if row["kind"] == "system":
                 raise ValueError("系统提示不能撤回")
-            cancelled_ids = self.sessions.cancel_trigger(message_id) if row["kind"] == "user" else []
+            cancelled_ids = self.sessions.cancel_trigger(message_id)
             cancelled_names = []
             for mid in cancelled_ids:
                 m = self.db.one("SELECT name FROM gc_members WHERE id = ?", (mid,))
@@ -458,10 +534,10 @@ class ChatService:
                     cancelled_names.append(m["name"])
             if row["kind"] == "user":
                 text = "你撤回了一条消息"
-                if cancelled_names:
-                    text += "（已取消 %s）" % "、".join("@" + n for n in cancelled_names)
             else:
                 text = "已撤回 %s 的一条消息" % row["sender"]
+            if cancelled_names:
+                text += "（已取消 %s）" % "、".join("@" + n for n in cancelled_names)
             with self.db.transaction():
                 self.db.x(
                     "UPDATE gc_messages SET sender = 'system', kind = 'system', body = ?, attachments = NULL, meta = NULL WHERE id = ?",

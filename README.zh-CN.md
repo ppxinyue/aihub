@@ -85,6 +85,7 @@ aihub chat
 | `@claude-1` | 发给已有成员，继续同一会话 |
 | 回复某个 agent 的消息 | 继续该成员会话（若同时 `@` 别人则转为引用） |
 | 一条消息里 `@` 多个 | 各自收到、并行执行 |
+| Agent 回复中 `@` 群内其他成员 | 自动接力转发给对方（自动忽略代码块与引用中的 `@`，设置页可开关与配置最大接力轮数防循环） |
 
 别名：`@cc` → claude · `@gpt` `@chatgpt` `@openai` → codex · `@gemini` `@antigravity` `@google` → agy · `@ds` `@deepseek` → dsh。
 

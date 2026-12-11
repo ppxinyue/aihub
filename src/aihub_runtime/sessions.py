@@ -43,7 +43,7 @@ class Sessions:
                 "trace_total": worker.trace_total,
             }
 
-    def submit(self, member_id, prompt, trigger_id):
+    def submit(self, member_id, prompt, trigger_id, hop=0):
         with self._lock:
             if self._closing:
                 raise ValueError("工作群服务正在退出")
@@ -51,7 +51,7 @@ class Sessions:
             if not worker:
                 worker = self._workers[member_id] = Worker(self, member_id)
                 worker.start()
-            worker.jobs.append((prompt, trigger_id))
+            worker.jobs.append((prompt, trigger_id, hop))
         self.service.push_member(member_id)
 
     def stop(self, member_id):
@@ -185,7 +185,7 @@ class Worker(threading.Thread):
                     finally:
                         del self.sessions._workers[self.member_id]
                     return
-                prompt, trigger_id = self.jobs.popleft()
+                prompt, trigger_id, hop = self.jobs.popleft()
                 self.turn = TurnCancellation()
                 self.trigger_id = trigger_id
                 self.started_at = now()
@@ -197,7 +197,7 @@ class Worker(threading.Thread):
                 self._last_push = time.monotonic()
             try:
                 self.service.push_member(self.member_id)
-                self.run_one(prompt, trigger_id)
+                self.run_one(prompt, trigger_id, hop)
             except Exception:
                 logging.exception("Unhandled turn failure for member %s", self.member_id)
             finally:
@@ -212,7 +212,7 @@ class Worker(threading.Thread):
                     self.trace = []
                     self.trace_total = 0
 
-    def run_one(self, prompt, trigger_id):
+    def run_one(self, prompt, trigger_id, hop=0):
         member = self.service.get_member(self.member_id)
         group = member and self.service.get_group(member["group_id"])
         if not group:
@@ -275,4 +275,4 @@ class Worker(threading.Thread):
         if error:
             post("system", "system", "%s 出错：%s" % (member["name"], error))
         if text or not error:
-            post(member["name"], "agent", text or "（没有文字输出）")
+            self.service.post_agent_reply(group["id"], member, text or "（没有文字输出）", trigger_id, hop=hop)
