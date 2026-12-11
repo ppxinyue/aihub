@@ -200,6 +200,8 @@ class ChatTests(unittest.TestCase):
         release = threading.Event()
 
         def streaming_turn(agent, member, group, prompt, act, save_session, cancellation, on_stream=None):
+            for idx in range(35):
+                act("🔧 Step %d" % (idx + 1))
             act("🔧 Read demo.py")
             if on_stream:
                 on_stream("partial output")
@@ -224,6 +226,8 @@ class ChatTests(unittest.TestCase):
                 self.assertIsInstance(member["started_ts"], float)
                 self.assertEqual(member["stream_text"], "partial output")
                 self.assertTrue(any("Read demo.py" in s["text"] for s in member["trace"]))
+                self.assertGreater(len(member["trace"]), 30)
+                self.assertEqual(member["trace_total"], len(member["trace"]))
                 release.set()
             finally:
                 release.set()

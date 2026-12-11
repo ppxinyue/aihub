@@ -132,6 +132,7 @@ class ChatService:
             started_ts=status.get("started_ts"),
             stream_text=status.get("stream_text") or "",
             trace=status.get("trace") or [],
+            trace_total=status.get("trace_total") or len(status.get("trace") or []),
         )
 
     def push_member(self, member_id, status=None):

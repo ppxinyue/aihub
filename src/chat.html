@@ -984,7 +984,7 @@ main::before {
   border-radius: 9px;
   background: var(--code);
   border: 1px solid var(--line);
-  max-height: 170px;
+  max-height: 260px;
   overflow-y: auto;
   font-family: var(--font-mono);
   font-size: 11.5px;
@@ -2197,12 +2197,14 @@ function msgHtml(m, animate) {
     const clockBits = [startPart, durPart].filter(Boolean).join(' · ');
     stoppedClock = `<span class="stopped-pill">已终止</span>${clockBits ? `<span class="work-clock">${clockBits}</span>` : ''}`;
     const trace = Array.isArray(meta.trace) ? meta.trace : [];
+    const total = Math.max(trace.length, Number(meta.trace_total) || 0);
     const open = STOPPED_TRACE_STATE.has(m.id) ? STOPPED_TRACE_STATE.get(m.id) : !m.body;
     const traceBtn = trace.length
-      ? `<button type="button" class="work-trace-btn" data-msg-trace="${m.id}">${open ? '收起过程 ▴' : `过程 ${trace.length} 步 ▾`}</button>`
+      ? `<button type="button" class="work-trace-btn" data-msg-trace="${m.id}">${open ? '收起过程 ▴' : `过程 ${total} 步 ▾`}</button>`
       : '';
+    const trimmed = total > trace.length ? `<div class="wt-row"><span class="wt-t">…</span><span class="wt-s">更早的 ${total - trace.length} 步已折叠，仅保留最近 ${trace.length} 步</span></div>` : '';
     const traceList = open && trace.length
-      ? `<div class="work-trace">${trace.map(s => `<div class="wt-row"><span class="wt-t">${esc(s.t || '')}</span><span class="wt-s">${esc(s.text || '')}</span></div>`).join('')}</div>`
+      ? `<div class="work-trace">${trimmed}${trace.map(s => `<div class="wt-row"><span class="wt-t">${esc(s.t || '')}</span><span class="wt-s">${esc(s.text || '')}</span></div>`).join('')}</div>`
       : '';
     stoppedBlock = `<div class="work-bar"><span class="stopped-dot" aria-hidden="true"></span><span class="act-text">${esc(meta.activity || '任务已终止')}</span>${traceBtn}</div>${traceList}`;
   }
@@ -2244,12 +2246,14 @@ function renderWorking() {
       ? `<span class="work-clock" title="开始于 ${esc(m.started_at || '')}">${esc((m.started_at || '').slice(11, 19))} 开始 · <b data-since="${m.started_ts}">${fmtElapsed(m.started_ts)}</b></span>`
       : '';
     const trace = Array.isArray(m.trace) ? m.trace : [];
+    const total = Math.max(trace.length, Number(m.trace_total) || 0);
     const open = WORK_TRACE_OPEN.has(m.id);
     const traceBtn = trace.length > 1
-      ? `<button type="button" class="work-trace-btn" data-trace-toggle="${m.id}">${open ? '收起过程 ▴' : `过程 ${trace.length} 步 ▾`}</button>`
+      ? `<button type="button" class="work-trace-btn" data-trace-toggle="${m.id}">${open ? '收起过程 ▴' : `过程 ${total} 步 ▾`}</button>`
       : '';
+    const trimmed = total > trace.length ? `<div class="wt-row"><span class="wt-t">…</span><span class="wt-s">更早的 ${total - trace.length} 步已折叠，仅保留最近 ${trace.length} 步</span></div>` : '';
     const traceList = open && trace.length > 1
-      ? `<div class="work-trace">${trace.map(s => `<div class="wt-row"><span class="wt-t">${esc(s.t || '')}</span><span class="wt-s">${esc(s.text || '')}</span></div>`).join('')}</div>`
+      ? `<div class="work-trace">${trimmed}${trace.map(s => `<div class="wt-row"><span class="wt-t">${esc(s.t || '')}</span><span class="wt-s">${esc(s.text || '')}</span></div>`).join('')}</div>`
       : '';
     const stream = m.stream_text
       ? `<div class="body work-stream">${md(m.stream_text)}<span class="stream-caret" aria-hidden="true"></span></div>`

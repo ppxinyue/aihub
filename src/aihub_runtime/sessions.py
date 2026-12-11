@@ -10,7 +10,7 @@ from .agents import TurnCancellation
 from .paths import now
 
 MAX_STREAM_CHARS = 60000
-MAX_TRACE_ITEMS = 30
+MAX_TRACE_ITEMS = 500
 STREAM_PUSH_INTERVAL = 0.12
 
 
@@ -40,6 +40,7 @@ class Sessions:
                 "started_ts": worker.started_ts,
                 "stream_text": worker.stream_text,
                 "trace": list(worker.trace),
+                "trace_total": worker.trace_total,
             }
 
     def submit(self, member_id, prompt, trigger_id):
@@ -113,6 +114,7 @@ class Worker(threading.Thread):
         self.started_ts = None
         self.stream_text = ""
         self.trace = []
+        self.trace_total = 0
         self._last_push = 0.0
         self._flush_timer = None
 
@@ -143,6 +145,7 @@ class Worker(threading.Thread):
             self.activity = text
             if text and (not self.trace or self.trace[-1]["text"] != text):
                 self.trace.append({"t": now()[11:19], "text": text})
+                self.trace_total += 1
                 if len(self.trace) > MAX_TRACE_ITEMS:
                     self.trace = self.trace[-MAX_TRACE_ITEMS:]
             self._cancel_flush()
@@ -190,6 +193,7 @@ class Worker(threading.Thread):
                 self.stream_text = ""
                 self.activity = "启动中…"
                 self.trace = [{"t": self.started_at[11:19], "text": "启动中…"}]
+                self.trace_total = 1
                 self._last_push = time.monotonic()
             try:
                 self.service.push_member(self.member_id)
@@ -206,6 +210,7 @@ class Worker(threading.Thread):
                     self.stream_text = ""
                     self.activity = ""
                     self.trace = []
+                    self.trace_total = 0
 
     def run_one(self, prompt, trigger_id):
         member = self.service.get_member(self.member_id)
@@ -227,6 +232,7 @@ class Worker(threading.Thread):
             with self.sessions._lock:
                 partial = (self.stream_text or "").strip()
                 trace = list(self.trace)
+                trace_total = self.trace_total
                 activity = self.activity
                 started_at = self.started_at
                 started_ts = self.started_ts
@@ -239,6 +245,7 @@ class Worker(threading.Thread):
                     "elapsed": round(max(0.0, time.time() - started_ts), 1) if started_ts else None,
                     "activity": activity,
                     "trace": trace,
+                    "trace_total": trace_total,
                 }
                 post(member["name"], "agent", partial, meta=meta)
             else:
