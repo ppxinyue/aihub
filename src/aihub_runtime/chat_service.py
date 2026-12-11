@@ -28,13 +28,18 @@ HISTORY_PAGE = 60
 
 
 def msg_view(m):
-    """把库里的 attachments（JSON 文本）还原成列表。"""
+    """把库里的 attachments / meta（JSON 文本）还原成列表和字典。"""
     if m is not None:
         try:
             atts = json.loads(m.get("attachments") or "[]")
         except ValueError:
             atts = []
         m["attachments"] = atts if isinstance(atts, list) else []
+        try:
+            meta = json.loads(m.get("meta") or "{}")
+        except ValueError:
+            meta = {}
+        m["meta"] = meta if isinstance(meta, dict) else {}
     return m
 
 
@@ -139,22 +144,23 @@ class ChatService:
         self.db.x("UPDATE gc_members SET session_id = ? WHERE id = ?", (session_id, member_id))
         self.push_member(member_id)
 
-    def _insert_message(self, group_id, sender, kind, body, reply_to=None, attachments=None):
+    def _insert_message(self, group_id, sender, kind, body, reply_to=None, attachments=None, meta=None):
         mid = self.db.x(
-            "INSERT INTO gc_messages(group_id, sender, kind, body, reply_to, created_at, attachments) VALUES(?,?,?,?,?,?,?)",
+            "INSERT INTO gc_messages(group_id, sender, kind, body, reply_to, created_at, attachments, meta) VALUES(?,?,?,?,?,?,?,?)",
             (group_id, sender, kind, body, reply_to, now(),
-             json.dumps(attachments, ensure_ascii=False) if attachments else None),
+             json.dumps(attachments, ensure_ascii=False) if attachments else None,
+             json.dumps(meta, ensure_ascii=False) if meta else None),
         )
         return msg_view(self.db.one("SELECT * FROM gc_messages WHERE id = ?", (mid,)))
 
     def _push_message(self, msg):
         self.broadcast({"type": "message", "group_id": msg["group_id"], "message": msg})
 
-    def post_message(self, group_id, sender, kind, body, reply_to=None):
+    def post_message(self, group_id, sender, kind, body, reply_to=None, meta=None):
         with self.db.transaction():
             if not self.get_group(group_id):
                 return  # 群已删除，丢弃此前启动的任务输出。
-            msg = self._insert_message(group_id, sender, kind, body, reply_to)
+            msg = self._insert_message(group_id, sender, kind, body, reply_to, meta=meta)
         self._push_message(msg)
 
     def _create_member(self, group_id, agent_id, model, custom_name=None):
@@ -457,7 +463,7 @@ class ChatService:
                 text = "已撤回 %s 的一条消息" % row["sender"]
             with self.db.transaction():
                 self.db.x(
-                    "UPDATE gc_messages SET sender = 'system', kind = 'system', body = ?, attachments = NULL WHERE id = ?",
+                    "UPDATE gc_messages SET sender = 'system', kind = 'system', body = ?, attachments = NULL, meta = NULL WHERE id = ?",
                     (text, message_id),
                 )
                 updated = msg_view(self.db.one("SELECT * FROM gc_messages WHERE id = ?", (message_id,)))

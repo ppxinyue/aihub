@@ -388,3 +388,80 @@ class ChatTests(unittest.TestCase):
                 self.assertEqual(body["message"]["kind"], "system")
             finally:
                 conn.close()
+
+    def test_stopped_turn_preserves_partial_output_and_progress_trace(self):
+        ready = threading.Event()
+        mode = {"stream": True}
+
+        def streaming_turn(agent, member, group, prompt, act, save_session, cancellation, on_stream=None):
+            act("🔧 Read demo.py")
+            act("🔧 Run pytest")
+            if mode["stream"] and on_stream:
+                on_stream("halfway answer before stop")
+            ready.set()
+            cancellation.cancelled.wait(5)
+            return "", ""
+
+        with tempfile.TemporaryDirectory(prefix="aihub stop ") as directory:
+            root = Path(directory)
+            fake = {"id": "codex", "label": "Codex", "bin": "fake-codex", "default": None,
+                    "models": [], "free_model": True, "aliases": []}
+            svc = ChatService(root / "test.db", str(root / "groups"), {"codex": fake}, run_turn=streaming_turn)
+            try:
+                gid = svc.create_group("stop-group", "", "standard")["id"]
+                with svc.subscribe() as events:
+                    # Case 1: stopped with partial output + trace
+                    m1 = svc.send_user_message(gid, "@codex do work 1", None)
+                    self.assertTrue(ready.wait(5))
+                    mid = svc.group_detail(gid)["members"][0]["id"]
+                    svc.sessions.stop(mid)
+                    while True:
+                        ev = json.loads(events.get(timeout=5))
+                        if ev["type"] == "member" and ev["member"]["id"] == mid and ev["member"]["state"] == "idle":
+                            if not svc.sessions.status(mid):
+                                break
+                    msgs = svc.group_detail(gid)["messages"]
+                    stopped_msg = msgs[-1]
+                    self.assertEqual(stopped_msg["kind"], "agent")
+                    self.assertEqual(stopped_msg["reply_to"], m1["id"])
+                    self.assertEqual(stopped_msg["body"], "halfway answer before stop")
+                    self.assertTrue(stopped_msg["meta"]["stopped"])
+                    self.assertEqual(stopped_msg["meta"]["activity"], "🔧 Run pytest")
+                    self.assertTrue(any("Read demo.py" in s["text"] for s in stopped_msg["meta"]["trace"]))
+
+                    # Case 2: stopped with progress trace only (no streamed text yet)
+                    mode["stream"] = False
+                    ready.clear()
+                    m2 = svc.send_user_message(gid, "@codex-1 do work 2", None)
+                    self.assertTrue(ready.wait(5))
+                    svc.sessions.stop(mid)
+                    while True:
+                        ev = json.loads(events.get(timeout=5))
+                        if ev["type"] == "member" and ev["member"]["id"] == mid and ev["member"]["state"] == "idle":
+                            if not svc.sessions.status(mid):
+                                break
+                    msgs2 = svc.group_detail(gid)["messages"]
+                    trace_only = msgs2[-1]
+                    self.assertEqual(trace_only["kind"], "agent")
+                    self.assertEqual(trace_only["reply_to"], m2["id"])
+                    self.assertEqual(trace_only["body"], "")
+                    self.assertTrue(trace_only["meta"]["stopped"])
+                    self.assertTrue(any("Run pytest" in s["text"] for s in trace_only["meta"]["trace"]))
+
+                    # Case 3: cancelling via recall does NOT post an extra stopped bubble
+                    ready.clear()
+                    m3 = svc.send_user_message(gid, "@codex-1 do work 3", None)
+                    self.assertTrue(ready.wait(5))
+                    before_count = len(svc.group_detail(gid)["messages"])
+                    svc.recall_message(m3["id"])
+                    while True:
+                        ev = json.loads(events.get(timeout=5))
+                        if ev["type"] == "member" and ev["member"]["id"] == mid and ev["member"]["state"] == "idle":
+                            if not svc.sessions.status(mid):
+                                break
+                    after_msgs = svc.group_detail(gid)["messages"]
+                    self.assertEqual(len(after_msgs), before_count)
+                    self.assertEqual(after_msgs[-1]["kind"], "system")
+                    self.assertIn("你撤回了一条消息", after_msgs[-1]["body"])
+            finally:
+                svc.close()

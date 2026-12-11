@@ -998,6 +998,27 @@ main::before {
   border-top: 1px dashed var(--line);
   color: var(--text);
 }
+.msg.stopped .bubble {
+  border-color: color-mix(in srgb, var(--warn, #d97706) 28%, var(--line));
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.stopped-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 560;
+  color: var(--warn, #d97706);
+  background: color-mix(in srgb, var(--warn, #d97706) 11%, transparent);
+  padding: 1px 8px;
+  border-radius: 99px;
+}
+.stopped-dot { width: 7px; height: 7px; border-radius: 2px; background: var(--warn, #d97706); margin-top: 6px; flex: none; }
+.msg.stopped .act-text { flex: 1; min-width: 0; font-family: var(--font-mono); font-size: 12px; line-height: 1.55; overflow-wrap: anywhere; }
+.stopped-empty { font-size: 12px; color: var(--faint); font-style: italic; }
 .stream-caret {
   display: inline-block;
   width: 2px;
@@ -1782,7 +1803,9 @@ const CROSS = '<svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg>';
 const MAX_UPLOAD = 200 * 1024 * 1024;
 const fmtSize = n => n < 1024 ? n + ' B' : n < 1048576 ? (n / 1024).toFixed(1) + ' KB' : (n / 1048576).toFixed(1) + ' MB';
 const fileUrl = (gid, a) => `/api/groups/${gid}/files/${encodeURIComponent(a.file)}`;
-const preview = m => m.body || ((m.attachments || []).length ? '[附件] ' + m.attachments.map(a => a.name).join('、') : '');
+const preview = m => m.body
+  || ((m.attachments || []).length ? '[附件] ' + m.attachments.map(a => a.name).join('、') : '')
+  || (m.meta && m.meta.stopped ? '已终止 · ' + (m.meta.activity || '无正文输出') : '');
 const CHAT = '<svg viewBox="0 0 24 24"><path d="M5 5h14a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-7l-5 4v-4H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2z"/></svg>';
 const PIN = '<svg viewBox="0 0 24 24"><path d="M12 17v5M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/></svg>';
 const DOTS = '<svg viewBox="0 0 24 24" fill="currentColor" stroke="none"><circle cx="5" cy="12" r="1.7"/><circle cx="12" cy="12" r="1.7"/><circle cx="19" cy="12" r="1.7"/></svg>';
@@ -2108,11 +2131,14 @@ function resumeCmd(m) {
   if (m.agent === 'agy') return `cd "${S.group.cwd}" && agy --conversation ${m.session_id}`;
   return m.session_id;
 }
+function fmtDuration(sec) {
+  const s = Math.max(0, Math.round(Number(sec) || 0));
+  const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), r = s % 60;
+  return h ? `${h}:${pad2(m)}:${pad2(r)}` : `${pad2(m)}:${pad2(r)}`;
+}
 function fmtElapsed(ts) {
   if (!ts) return '';
-  const s = Math.max(0, Math.floor(Date.now() / 1000 - ts));
-  const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), sec = s % 60;
-  return h ? `${h}:${pad2(m)}:${pad2(sec)}` : `${pad2(m)}:${pad2(sec)}`;
+  return fmtDuration(Math.floor(Date.now() / 1000 - ts));
 }
 let workClockTimer = 0;
 function syncWorkClockTimer() {
@@ -2126,6 +2152,7 @@ function syncWorkClockTimer() {
   }
 }
 const WORK_TRACE_OPEN = new Set();
+const STOPPED_TRACE_STATE = new Map();
 const RECALLED_BODY = new Map();
 function applyRecalledMessage(msg) {
   if (!msg) return;
@@ -2155,17 +2182,38 @@ function msgHtml(m, animate) {
   }
   const mem = memberOf(m.sender), mine = m.kind === 'user';
   const brand = mem ? (brandOf(mem.agent, mem.model) || mem.agent) : '';
+  const meta = m.meta && typeof m.meta === 'object' ? m.meta : {};
+  const stopped = !!meta.stopped;
   const q = m.reply_to && S.messages.find(x => x.id === m.reply_to);
-  const quote = q && !(m.kind === 'agent' && q.kind === 'user')
-    ? `<div class="quote" data-jump="${q.id}"><b>${esc(q.sender === 'user' ? '我' : q.sender)}</b>${esc(preview(q).slice(0, 160))}</div>` : '';
+  const quote = q && (stopped || !(m.kind === 'agent' && q.kind === 'user'))
+    ? `<div class="quote ${stopped ? 'work-reply' : ''}" data-jump="${q.id}"><b>${stopped ? '回复 ' : ''}${esc(q.sender === 'user' ? '我' : q.sender)}${stopped ? ' #' + q.id : ''}</b>${esc(preview(q).slice(0, 160))}</div>` : '';
   const files = (m.attachments || []).map(a => a.image
     ? `<a class="img" href="${fileUrl(m.group_id, a)}" target="_blank" title="${esc(a.name)}"><img src="${fileUrl(m.group_id, a)}" alt="${esc(a.name)}"></a>`
     : `<a class="file" href="${fileUrl(m.group_id, a)}" download="${esc(a.name)}">${CLIP}<span>${esc(a.name)}</span><small>${fmtSize(a.size)}</small></a>`).join('');
-  return `<div class="msg ${mine ? 'user' : ''}${animate ? ' enter' : ''}" id="m${m.id}">
+  let stoppedClock = '', stoppedBlock = '';
+  if (stopped) {
+    const startPart = meta.started_at ? `${esc(meta.started_at.slice(11, 19))} 开始` : '';
+    const durPart = meta.elapsed != null ? `耗时 ${fmtDuration(meta.elapsed)}` : '';
+    const clockBits = [startPart, durPart].filter(Boolean).join(' · ');
+    stoppedClock = `<span class="stopped-pill">已终止</span>${clockBits ? `<span class="work-clock">${clockBits}</span>` : ''}`;
+    const trace = Array.isArray(meta.trace) ? meta.trace : [];
+    const open = STOPPED_TRACE_STATE.has(m.id) ? STOPPED_TRACE_STATE.get(m.id) : !m.body;
+    const traceBtn = trace.length
+      ? `<button type="button" class="work-trace-btn" data-msg-trace="${m.id}">${open ? '收起过程 ▴' : `过程 ${trace.length} 步 ▾`}</button>`
+      : '';
+    const traceList = open && trace.length
+      ? `<div class="work-trace">${trace.map(s => `<div class="wt-row"><span class="wt-t">${esc(s.t || '')}</span><span class="wt-s">${esc(s.text || '')}</span></div>`).join('')}</div>`
+      : '';
+    stoppedBlock = `<div class="work-bar"><span class="stopped-dot" aria-hidden="true"></span><span class="act-text">${esc(meta.activity || '任务已终止')}</span>${traceBtn}</div>${traceList}`;
+  }
+  const bodyBlock = m.body
+    ? `<div class="body ${stopped ? 'work-stream' : ''}">${md(m.body)}</div>`
+    : (stopped ? '<div class="stopped-empty">（终止前尚无正文输出，以上为已执行的进度）</div>' : '');
+  return `<div class="msg ${mine ? 'user' : ''}${stopped ? ' stopped' : ''}${animate ? ' enter' : ''}" id="m${m.id}">
     <div class="av ${brand}" title="${esc(mine ? '我' : m.sender)}">${mine ? '我' : brandSvg(mem && mem.agent, mem && mem.model, m.sender.slice(0, 2).toUpperCase())}</div>
     <div class="col"><div class="meta">${mine ? '' : `<b>${esc(m.sender)}</b>${mem ? '<span class="model-tag">' + esc(modelName(mem)) + '</span>' : ''}`}
-      <span class="time">${esc(m.created_at.slice(11, 16))}</span></div>
-      <div class="bubble">${quote}${m.body ? `<div class="body">${md(m.body)}</div>` : ''}${files ? `<div class="files">${files}</div>` : ''}</div>
+      <span class="time">${esc(m.created_at.slice(11, 16))}</span>${stoppedClock}</div>
+      <div class="bubble">${quote}${stoppedBlock}${bodyBlock}${files ? `<div class="files">${files}</div>` : ''}</div>
       <div class="msg-foot"><span class="acts"><button data-reply="${m.id}">回复</button><button data-copymsg="${m.id}">复制</button><button data-recall="${m.id}">撤回</button></span></div></div></div>`;
 }
 function nearBottom() { const b = $('msgs'); return b.scrollHeight - b.scrollTop - b.clientHeight < 140; }
@@ -3226,6 +3274,17 @@ document.body.addEventListener('click', async e => {
     renderWorking();
     return;
   }
+  const msgTraceToggle = e.target.closest('[data-msg-trace]');
+  if (msgTraceToggle) {
+    const id = +msgTraceToggle.dataset.msgTrace;
+    const m = S.messages.find(x => x.id === id);
+    if (!m) return;
+    const cur = STOPPED_TRACE_STATE.has(id) ? STOPPED_TRACE_STATE.get(id) : !m.body;
+    STOPPED_TRACE_STATE.set(id, !cur);
+    const node = $('m' + id);
+    if (node) { node.outerHTML = msgHtml(m, false); applyMsgFold(); }
+    return;
+  }
   const el = e.target.closest('[data-reply],[data-copymsg],[data-recall],[data-reedit],[data-copy],[data-copycode],[data-at],[data-rename],[data-stop],[data-jump],[data-new],[data-theme-set],[data-rmatt],[data-prevatt],[data-pick]');
   if (!el) return;
   const d = el.dataset;
@@ -3252,7 +3311,7 @@ document.body.addEventListener('click', async e => {
       el.disabled = false;
       el.classList.remove('confirming');
       el.textContent = '撤回';
-      toast('撤回失败：' + err.message);
+      toast(err.message === 'not found' ? '撤回失败：后端服务还是旧版本，请重启 aihub chat 后重试' : '撤回失败：' + err.message);
     }
   }
   else if (d.reedit) {
@@ -3262,7 +3321,14 @@ document.body.addEventListener('click', async e => {
     t.value = t.value.trim() ? t.value.trimEnd() + '\n' + txt : txt;
     t.focus(); t.selectionStart = t.selectionEnd = t.value.length; autosize();
   }
-  else if (d.copymsg) { await navigator.clipboard.writeText(S.messages.find(m => m.id === +d.copymsg).body); flashCopied(el); if (FX.isActive()) FX.burstEl(el, { color: 'codex', count: 8, speed: 2.2, size: 1.6 }); toast('已复制'); }
+  else if (d.copymsg) {
+    const m = S.messages.find(x => x.id === +d.copymsg);
+    const trace = m && m.meta && Array.isArray(m.meta.trace) ? m.meta.trace.map(s => `${s.t || ''} ${s.text || ''}`.trim()).join('\n') : '';
+    await navigator.clipboard.writeText((m && m.body) || trace || '');
+    flashCopied(el);
+    if (FX.isActive()) FX.burstEl(el, { color: 'codex', count: 8, speed: 2.2, size: 1.6 });
+    toast('已复制');
+  }
   else if (d.copycode) { const code = el.closest('.codeblock').querySelector('code'); if (code) { await navigator.clipboard.writeText(code.textContent); flashCopied(el); if (FX.isActive()) FX.burstEl(el, { color: 'codex', count: 8, speed: 2.2, size: 1.6 }); toast('已复制代码'); } }
   else if (d.copy) { await navigator.clipboard.writeText(d.copy); if (el.tagName === 'BUTTON' && !el.classList.contains('file-ref')) flashCopied(el); if (FX.isActive()) FX.burstEl(el, { color: 'codex', count: 8, speed: 2.0, size: 1.6 }); toast('已复制'); }
   else if (d.pick) { if (FX.isActive()) FX.burstEl(el, { agent: d.pick, count: 12, speed: 2.5, size: 1.7 }); pickAgent(d.pick); }

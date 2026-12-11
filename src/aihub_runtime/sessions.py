@@ -76,6 +76,7 @@ class Sessions:
                         removed = True
                 running_match = worker.turn is not None and worker.trigger_id == trigger_id
                 if running_match:
+                    worker.turn.silent = True
                     worker.turn.cancelled.set()
                     to_terminate.append(worker.turn)
                 if removed or running_match:
@@ -217,8 +218,31 @@ class Worker(threading.Thread):
                 self.service.save_session(self.member_id, session_id)
                 member["session_id"] = session_id
 
-        def post(sender, kind, body):
-            self.service.post_message(group["id"], sender, kind, body, trigger_id)
+        def post(sender, kind, body, meta=None):
+            self.service.post_message(group["id"], sender, kind, body, trigger_id, meta=meta)
+
+        def post_stopped():
+            if self.turn.silent:
+                return
+            with self.sessions._lock:
+                partial = (self.stream_text or "").strip()
+                trace = list(self.trace)
+                activity = self.activity
+                started_at = self.started_at
+                started_ts = self.started_ts
+            real_trace = [s for s in trace if s.get("text") and s.get("text") != "启动中…"]
+            if partial or real_trace:
+                meta = {
+                    "stopped": True,
+                    "started_at": started_at,
+                    "stopped_at": now(),
+                    "elapsed": round(max(0.0, time.time() - started_ts), 1) if started_ts else None,
+                    "activity": activity,
+                    "trace": trace,
+                }
+                post(member["name"], "agent", partial, meta=meta)
+            else:
+                post("system", "system", "已停止 %s" % member["name"])
 
         try:
             agent = self.service.get_agents().get(member["agent"])
@@ -234,12 +258,12 @@ class Worker(threading.Thread):
                 text, error = self.sessions.run_turn(agent, member, group, prompt, self.set_activity, save_session, self.turn)
         except Exception as exc:
             if self.turn.cancelled.is_set():
-                post("system", "system", "已停止 %s" % member["name"])
+                post_stopped()
             else:
                 post("system", "system", "%s 运行失败：%s" % (member["name"], exc))
             return
         if self.turn.cancelled.is_set():
-            post("system", "system", "已停止 %s" % member["name"])
+            post_stopped()
             return
         if error:
             post("system", "system", "%s 出错：%s" % (member["name"], error))

@@ -126,7 +126,7 @@ class ChatStore:
 
     def migrate(self):
         with self.transaction():
-            for table, fields in (("gc_messages", ("attachments",)),
+            for table, fields in (("gc_messages", ("attachments", "meta")),
                                   ("gc_groups", ("pinned_at", "archived_at", "hidden_at"))):
                 present = {row["name"] for row in self.connection.execute("PRAGMA table_info(%s)" % table)}
                 for field in fields:

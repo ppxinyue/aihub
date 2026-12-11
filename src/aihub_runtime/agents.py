@@ -582,6 +582,7 @@ class TurnCancellation:
     """Remember a stop even when it arrives before the process is attached."""
     def __init__(self):
         self.cancelled = threading.Event()
+        self.silent = False
         self._lock = threading.Lock()
         self._process = None
 
