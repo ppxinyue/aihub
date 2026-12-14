@@ -877,6 +877,38 @@ main::before {
   margin: 6px 0;
   color: var(--text-2);
 }
+.md-table-wrap {
+  margin: 8px 0;
+  overflow-x: auto;
+  border: 1px solid var(--line);
+  border-radius: 11px;
+  background: var(--panel-solid);
+  white-space: normal;
+}
+.md-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+  line-height: 1.55;
+}
+.md-table th, .md-table td {
+  padding: 7px 11px;
+  text-align: left;
+  vertical-align: top;
+  border-bottom: 1px solid var(--line);
+  border-right: 1px solid var(--line);
+  overflow-wrap: anywhere;
+}
+.md-table th:last-child, .md-table td:last-child { border-right: 0; }
+.md-table tbody tr:last-child td { border-bottom: 0; }
+.md-table thead th {
+  background: var(--code);
+  font-weight: 620;
+  color: var(--text);
+  white-space: nowrap;
+}
+.md-table tbody tr:nth-child(even) td { background: color-mix(in srgb, var(--soft) 45%, transparent); }
+.md-table tbody tr:hover td { background: var(--soft); }
 .md-link {
   color: var(--accent);
   text-decoration: none;
@@ -2016,8 +2048,95 @@ const MD_LITERAL = new RegExp([
   /\\[^\n]/.source,
 ].join('|'), 'g');
 
+function mdInline(str) {
+  return str
+    .replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, '<a class="md-link" href="$2" target="_blank" rel="noopener noreferrer">$1</a>')
+    .replace(/\[([^\]]+)\]\(file:\/\/([^\s)]+)\)/g, (_, label, rawPath) => {
+      let decoded = rawPath;
+      try { decoded = decodeURIComponent(rawPath); } catch (_) {}
+      const path = esc(decoded.replace(/\u0000/g, ''));
+      return `<button type="button" class="file-ref" data-copy="${path}" title="点击复制路径：${path}">${label}</button>`;
+    })
+    .replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>')
+    .replace(/(^|[^A-Za-z0-9_@.])@([A-Za-z0-9_\-]+)/g, '$1<span class="at">@$2</span>');
+}
+
+function splitTableRow(line) {
+  let s = line.trim();
+  if (!s.includes('|')) return null;
+  if (s.startsWith('|')) s = s.slice(1);
+  if (s.endsWith('|') && !/(?:^|[^\\])\\\|$/.test(s)) s = s.slice(0, -1);
+  const cells = [];
+  let cur = '';
+  for (let i = 0; i < s.length; i++) {
+    if (s[i] === '\\' && s[i + 1] === '|') { cur += '|'; i++; }
+    else if (s[i] === '|') { cells.push(cur.trim()); cur = ''; }
+    else cur += s[i];
+  }
+  cells.push(cur.trim());
+  return cells;
+}
+
+function parseTableAlign(line) {
+  const cells = splitTableRow(line);
+  if (!cells || !cells.length) return null;
+  const aligns = [];
+  for (const c of cells) {
+    if (!/^:?-+:?$/.test(c)) return null;
+    if (c.startsWith(':') && c.endsWith(':')) aligns.push('center');
+    else if (c.endsWith(':')) aligns.push('right');
+    else if (c.startsWith(':')) aligns.push('left');
+    else aligns.push('');
+  }
+  return aligns;
+}
+
+function renderMdBlocks(t) {
+  const lines = t.split('\n');
+  const out = [];
+  let i = 0;
+  while (i < lines.length) {
+    const head = splitTableRow(lines[i]);
+    const aligns = head && i + 1 < lines.length ? parseTableAlign(lines[i + 1]) : null;
+    if (head && aligns && head.length === aligns.length) {
+      const cols = head.length;
+      const ths = head.map((cell, ci) => {
+        const st = aligns[ci] ? ` style="text-align:${aligns[ci]}"` : '';
+        return `<th${st}>${mdInline(cell)}</th>`;
+      }).join('');
+      const rows = [];
+      i += 2;
+      while (i < lines.length) {
+        const raw = lines[i];
+        if (!raw.trim() || !raw.includes('|') || /^\s*#{1,3}\s/.test(raw) || /^\s*---+\s*$/.test(raw)) break;
+        const cells = splitTableRow(raw);
+        if (!cells) break;
+        const tds = [];
+        for (let ci = 0; ci < cols; ci++) {
+          const st = aligns[ci] ? ` style="text-align:${aligns[ci]}"` : '';
+          tds.push(`<td${st}>${mdInline(cells[ci] || '')}</td>`);
+        }
+        rows.push(`<tr>${tds.join('')}</tr>`);
+        i++;
+      }
+      const tbody = rows.length ? `<tbody>${rows.join('')}</tbody>` : '';
+      out.push(`<div class="md-table-wrap"><table class="md-table"><thead><tr>${ths}</tr></thead>${tbody}</table></div>`);
+      continue;
+    }
+    let line = mdInline(lines[i]);
+    if (/^### (.+)$/.test(line)) line = line.replace(/^### (.+)$/, '<span class="md-h md-h3">$1</span>');
+    else if (/^## (.+)$/.test(line)) line = line.replace(/^## (.+)$/, '<span class="md-h md-h2">$1</span>');
+    else if (/^# (.+)$/.test(line)) line = line.replace(/^# (.+)$/, '<span class="md-h md-h1">$1</span>');
+    else if (/^---+$/.test(line)) line = '<hr class="md-hr">';
+    else if (/^&gt; ?(.+)$/.test(line)) line = line.replace(/^&gt; ?(.+)$/, '<span class="md-bq">$1</span>');
+    out.push(line);
+    i++;
+  }
+  return out.join('\n').replace(/(<\/span>|<hr class="md-hr">|<\/div>)\n/g, '$1');
+}
+
 function md(s) {
-  const parts = s.split('```');
+  const parts = String(s || '').replace(/\r\n?/g, '\n').split('```');
   return parts.map((p, i) => {
     if (i % 2) {
       const nl = p.indexOf('\n');
@@ -2039,22 +2158,7 @@ function md(s) {
         : `<code>${esc(code)}</code>`);
       return `\u0000L${literals.length - 1}\u0000`;
     });
-    t = esc(t);
-    t = t.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, '<a class="md-link" href="$2" target="_blank" rel="noopener noreferrer">$1</a>');
-    t = t.replace(/\[([^\]]+)\]\(file:\/\/([^\s)]+)\)/g, (_, label, rawPath) => {
-      let decoded = rawPath;
-      try { decoded = decodeURIComponent(rawPath); } catch (_) {}
-      const path = esc(decoded.replace(/\u0000/g, ''));
-      return `<button type="button" class="file-ref" data-copy="${path}" title="点击复制路径：${path}">${label}</button>`;
-    });
-    t = t.replace(/^### (.+)$/gm, '<span class="md-h md-h3">$1</span>')
-      .replace(/^## (.+)$/gm, '<span class="md-h md-h2">$1</span>')
-      .replace(/^# (.+)$/gm, '<span class="md-h md-h1">$1</span>')
-      .replace(/^---+$/gm, '<hr class="md-hr">')
-      .replace(/^&gt; ?(.+)$/gm, '<span class="md-bq">$1</span>')
-      .replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>')
-      .replace(/(^|[^A-Za-z0-9_@.])@([A-Za-z0-9_\-]+)/g, '$1<span class="at">@$2</span>');
-    t = t.replace(/(<\/span>|<hr class="md-hr">)\n/g, '$1');
+    t = renderMdBlocks(esc(t));
     return t.replace(/<[^>]*>|\u0000L(\d+)\u0000/g, (token, idx) => idx === undefined ? token : literals[+idx]);
   }).join('');
 }
