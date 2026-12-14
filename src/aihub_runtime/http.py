@@ -192,6 +192,9 @@ class Handler(BaseHTTPRequestHandler):
             m = re.match(r"^/api/members/(\d+)/rename$", path)
             if m:
                 return self.send_json({"member": self.service.rename_member(int(m.group(1)), body.get("name"))})
+            m = re.match(r"^/api/members/(\d+)/reset$", path)
+            if m:
+                return self.send_json(self.service.reset_member_session(int(m.group(1))))
             m = re.match(r"^/api/members/(\d+)/stop$", path)
             if m:
                 self.service.sessions.stop(int(m.group(1)))

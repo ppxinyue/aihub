@@ -2188,7 +2188,7 @@ function renderMembers() {
   $('members').innerHTML = S.members.length
     ? S.members.map(m => `<div class="mem ${brandOf(m.agent, m.model) || m.agent} ${m.state === 'running' ? 'is-run' : ''}" data-mid="${m.id}" data-agent="${m.agent}">
       <div class="l1">${modelIco(m.agent, 'md', m.model)}<div class="m-info"><div class="m-name-row"><span>${esc(m.name)}</span>${m.state === 'running' ? `<span class="pill run">工作中${m.started_ts ? ` <span data-since="${m.started_ts}">${fmtElapsed(m.started_ts)}</span>` : ''}</span>` : m.state === 'queued' ? '<span class="pill">排队</span>' : ''}</div><small title="${esc(modelName(m))}">${esc(modelName(m))}</small></div></div>
-      <div class="ops"><button data-at="${esc(m.name)}">@ 提及</button><button data-rename="${m.id}">改名</button>${m.session_id ? `<button data-copy="${esc(resumeCmd(m))}">复制会话</button>` : ''}${m.state !== 'idle' ? `<button class="stop-btn" data-stop="${m.id}">停止</button>` : ''}</div></div>`).join('')
+      <div class="ops"><button data-at="${esc(m.name)}">@ 提及</button><button data-rename="${m.id}">改名</button>${m.session_id ? `<button data-copy="${esc(resumeCmd(m))}">复制会话</button>` : ''}${m.session_id && m.state === 'idle' ? `<button data-reset="${m.id}" title="清空旧会话，下次发消息开启新会话">新会话</button>` : ''}${m.state !== 'idle' ? `<button class="stop-btn" data-stop="${m.id}">停止</button>` : ''}</div></div>`).join('')
     : '<div class="members-empty">群内还没有成员<br>输入 @ 选择一位 agent 加入</div>';
   renderWorking();
 }
@@ -2654,6 +2654,7 @@ function autosize() { const t = $('input'); t.style.height = 'auto'; t.style.hei
 const SLASH_CMDS = [
   { cmd: 'new', ins: '/new ', label: '/new', sub: '<agent> [model] [name]　按类型、模型与名字新建成员', keepOpen: true },
   { cmd: 'rename', ins: '/rename ', label: '/rename', sub: '<旧名> <新名>　修改已有成员名字', keepOpen: true },
+  { cmd: 'reset', ins: '/reset ', label: '/reset', sub: '<成员名>　清空旧会话，下次发消息开启新会话', keepOpen: true },
   { cmd: 'stop', ins: '/stop ', label: '/stop', sub: '[成员名|all]　停止正在运行或排队的成员', keepOpen: true },
   { cmd: 'members', ins: '/members', label: '/members', sub: '查看当前群成员、模型与状态' },
   { cmd: 'todo', ins: '/todo ', label: '/todo', sub: '<待办内容>　快速添加一条全局待办' },
@@ -2711,6 +2712,18 @@ function buildSlashOpts(before) {
       .filter(mb => !q || mb.name.toLowerCase().includes(q))
       .map(mb => ({ ins: mb.name + ' ', agent: mb.agent, label: mb.name, sub: modelName(mb) }));
     return opts.length ? { start, opts } : null;
+  }
+  m = /^\/reset\s+([^\s]*)$/i.exec(before);
+  if (m) {
+    const raw = m[1], q = raw.toLowerCase().replace(/^@/, ''), start = before.length - raw.length;
+    const opts = S.members
+      .filter(mb => !q || mb.name.toLowerCase().includes(q))
+      .slice()
+      .sort((a, b) => (b.session_id ? 1 : 0) - (a.session_id ? 1 : 0))
+      .map(mb => ({ ins: mb.name, agent: mb.agent, label: mb.name, sub: (mb.session_id ? '有已保存会话 · ' : '新会话 · ') + modelName(mb) }));
+    if (!opts.length) return null;
+    if (opts.length === 1 && opts[0].ins.toLowerCase() === q) return null;
+    return { start, opts };
   }
   m = /^\/stop\s+([^\s]*)$/i.exec(before);
   if (m) {
@@ -3316,7 +3329,7 @@ document.body.addEventListener('click', async e => {
     if (node) { node.outerHTML = msgHtml(m, false); applyMsgFold(); }
     return;
   }
-  const el = e.target.closest('[data-reply],[data-copymsg],[data-recall],[data-reedit],[data-copy],[data-copycode],[data-at],[data-rename],[data-stop],[data-jump],[data-new],[data-theme-set],[data-rmatt],[data-prevatt],[data-pick]');
+  const el = e.target.closest('[data-reply],[data-copymsg],[data-recall],[data-reedit],[data-copy],[data-copycode],[data-at],[data-rename],[data-reset],[data-stop],[data-jump],[data-new],[data-theme-set],[data-rmatt],[data-prevatt],[data-pick]');
   if (!el) return;
   const d = el.dataset;
   if (d.rmatt) { const hit = S.atts.find(a => a.key === +d.rmatt); revokeAtt(hit); S.atts = S.atts.filter(a => a.key !== +d.rmatt); renderAtts(); }
@@ -3369,6 +3382,27 @@ document.body.addEventListener('click', async e => {
     const nn = prompt('新名字（字母、数字、_、-，之后用 @新名字 提及）', mem.name);
     if (nn === null || !nn.trim() || nn.trim().toLowerCase() === mem.name) return;
     try { await api(`/api/members/${mem.id}/rename`, { name: nn }); toast('已改名'); } catch (err) { toast(err.message); }
+  }
+  else if (d.reset) {
+    const mem = S.members.find(x => x.id === +d.reset); if (!mem) return;
+    if (!el.classList.contains('confirming')) {
+      el.classList.add('confirming');
+      el.textContent = '确认重置';
+      clearTimeout(el._rsT);
+      el._rsT = setTimeout(() => { el.classList.remove('confirming'); el.textContent = '新会话'; }, 3500);
+      return;
+    }
+    clearTimeout(el._rsT);
+    el.disabled = true;
+    try {
+      await api(`/api/members/${mem.id}/reset`, {});
+      toast(`已重置 @${mem.name} 的会话`);
+    } catch (err) {
+      el.disabled = false;
+      el.classList.remove('confirming');
+      el.textContent = '新会话';
+      toast(err.message === 'not found' ? '重置失败：后端服务还是旧版本，请重启 aihub chat 后重试' : '重置失败：' + err.message);
+    }
   }
   else if (d.stop) await api(`/api/members/${d.stop}/stop`, {});
   else if (d.new) newGroup();

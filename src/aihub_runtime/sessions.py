@@ -2,6 +2,7 @@
 import inspect
 import logging
 import os
+import re
 import threading
 import time
 from collections import deque
@@ -12,6 +13,16 @@ from .paths import now
 MAX_STREAM_CHARS = 60000
 MAX_TRACE_ITEMS = 500
 STREAM_PUSH_INTERVAL = 0.12
+DEAD_SESSION_RE = re.compile(
+    r"(?:start a new conversation|encrypted reasoning items|upstream account bound to this conversation|"
+    r"(?:session|conversation|thread)\s+(?:not found|expired|does not exist|is unavailable)|"
+    r"no conversation found with session id)",
+    re.IGNORECASE,
+)
+
+
+def is_dead_session_error(error):
+    return bool(error and DEAD_SESSION_RE.search(str(error)))
 
 
 class Sessions:
@@ -251,18 +262,38 @@ class Worker(threading.Thread):
             else:
                 post("system", "system", "已停止 %s" % member["name"])
 
+        def invoke_turn(cur_member, cur_prompt):
+            if self.sessions._supports_stream:
+                return self.sessions.run_turn(
+                    agent, cur_member, group, cur_prompt, self.set_activity, save_session, self.turn,
+                    on_stream=self.set_stream,
+                )
+            return self.sessions.run_turn(agent, cur_member, group, cur_prompt, self.set_activity, save_session, self.turn)
+
         try:
             agent = self.service.get_agents().get(member["agent"])
             if not agent:
                 raise RuntimeError("本机找不到 %s，请重新扫描" % member["agent"])
             os.makedirs(group["cwd"], exist_ok=True)
-            if self.sessions._supports_stream:
-                text, error = self.sessions.run_turn(
-                    agent, member, group, prompt, self.set_activity, save_session, self.turn,
-                    on_stream=self.set_stream,
+            had_session = bool(member["session_id"])
+            text, error = invoke_turn(member, prompt)
+            if (
+                not self.turn.cancelled.is_set()
+                and had_session
+                and error
+                and not (text or "").strip()
+                and is_dead_session_error(error)
+            ):
+                self.service.clear_session(self.member_id)
+                member = dict(member, session_id=None)
+                post(
+                    "system",
+                    "system",
+                    "%s 的旧会话已失效，已自动重置为新会话并带近期上下文重试" % member["name"],
                 )
-            else:
-                text, error = self.sessions.run_turn(agent, member, group, prompt, self.set_activity, save_session, self.turn)
+                self.set_activity("旧会话失效，已自动开新会话重试…")
+                retry_prompt = self.service.build_recovery_prompt(group, member, trigger_id, hop=hop) or prompt
+                text, error = invoke_turn(member, retry_prompt)
         except Exception as exc:
             if self.turn.cancelled.is_set():
                 post_stopped()

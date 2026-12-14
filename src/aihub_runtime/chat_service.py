@@ -156,6 +156,71 @@ class ChatService:
         self.db.x("UPDATE gc_members SET session_id = ? WHERE id = ?", (session_id, member_id))
         self.push_member(member_id)
 
+    def clear_session(self, member_id):
+        self.db.x("UPDATE gc_members SET session_id = NULL WHERE id = ?", (member_id,))
+        self.push_member(member_id)
+
+    def reset_member_session(self, member_id):
+        """清空成员已保存的 session_id，下次发消息时自动开启新会话。"""
+        with self._dispatch_lock:
+            m = self.db.one("SELECT * FROM gc_members WHERE id = ?", (member_id,))
+            if not m:
+                raise ValueError("成员不存在")
+            if self.sessions.status(member_id):
+                raise ValueError("%s 正在工作，请等它空闲或先停止后再重置会话" % m["name"])
+            had_session = bool(m["session_id"])
+            if had_session:
+                self.db.x("UPDATE gc_members SET session_id = NULL WHERE id = ?", (member_id,))
+                notice = self._post_system(m["group_id"], "已重置 @%s 的会话，下次发消息将开启新会话" % m["name"])
+            else:
+                notice = self._post_system(m["group_id"], "@%s 当前还没有已保存的会话，下次发消息会直接开启新会话" % m["name"])
+            self.push_member(member_id)
+            mem = self.member_view(self.db.one("SELECT * FROM gc_members WHERE id = ?", (member_id,)))
+            return dict(notice, ok=True, member=mem, had_session=had_session)
+
+    def build_recovery_prompt(self, group, member, trigger_id, hop=0):
+        """旧会话彻底失效后，携带近期群聊上下文构造新会话重试提示词。"""
+        trigger = msg_view(self.db.one("SELECT * FROM gc_messages WHERE id = ? AND group_id = ?", (trigger_id, group["id"])))
+        if not trigger:
+            return None
+        quoted = (
+            msg_view(self.db.one("SELECT * FROM gc_messages WHERE id = ? AND group_id = ?", (trigger["reply_to"], group["id"])))
+            if trigger.get("reply_to") else None
+        )
+        all_members = self.db.q("SELECT * FROM gc_members WHERE group_id = ?", (group["id"],))
+        _, max_hops = self._agent_mention_policy()
+        recent = self.db.q(
+            "SELECT id, sender, kind, body, created_at FROM gc_messages "
+            "WHERE group_id = ? AND id < ? AND kind IN ('user', 'agent') "
+            "ORDER BY id DESC LIMIT 12",
+            (group["id"], trigger_id),
+        )
+        recent.reverse()
+        fresh_member = dict(member, session_id=None)
+        base = build_prompt(group, fresh_member, trigger, quoted, all_members, hop=hop, max_hops=max_hops)
+        if not recent:
+            return base
+        lines, budget = [], 12000
+        for r in recent:
+            body = (r["body"] or "").strip()
+            if not body:
+                continue
+            if len(body) > 1500:
+                body = body[:1500] + "…（已截断）"
+            entry = "[#%d %s %s]\n%s" % (r["id"], r["sender"], (r["created_at"] or "")[11:16], body)
+            if budget - len(entry) < 0 and lines:
+                break
+            lines.append(entry)
+            budget -= len(entry)
+        if not lines:
+            return base
+        recap = (
+            "（注意：你之前的底层会话因上游账号/会话失效已无法恢复，系统已自动为你开启新会话。"
+            "以下是本群最近的聊天记录摘要供你衔接上下文，请继续直接响应最后这条消息：）\n\n"
+            + "\n\n---\n\n".join(lines)
+        )
+        return recap + "\n\n" + base
+
     def _insert_message(self, group_id, sender, kind, body, reply_to=None, attachments=None, meta=None):
         mid = self.db.x(
             "INSERT INTO gc_messages(group_id, sender, kind, body, reply_to, created_at, attachments, meta) VALUES(?,?,?,?,?,?,?,?)",
@@ -334,6 +399,15 @@ class ChatService:
                 raise ValueError("群里没有叫 %s 的成员" % tokens[0].lstrip("@"))
             mem = self.rename_member(target["id"], tokens[1])
             return {"ok": True, "member": mem}
+        if cmd == "/reset":
+            tokens = rest.split()
+            if len(tokens) != 1:
+                raise ValueError("用法：/reset <成员名>，例如 /reset claude-1")
+            key = tokens[0].lstrip("@").lower()
+            target = self.db.one("SELECT * FROM gc_members WHERE group_id = ? AND lower(name) = ?", (group_id, key))
+            if not target:
+                raise ValueError("群里没有叫 %s 的成员" % tokens[0].lstrip("@"))
+            return self.reset_member_session(target["id"])
         if cmd == "/stop":
             tokens = rest.split()
             if len(tokens) > 1:
@@ -382,7 +456,8 @@ class ChatService:
             notice = self._post_system(
                 group_id,
                 "可用命令：/new <agent> [model] [name] 新建成员 · /rename <旧名> <新名> 改名 · "
-                "/stop [成员名|all] 停止任务 · /members 查看群成员 · /todo <内容> 添加待办 · /help 查看帮助",
+                "/reset <成员名> 重置会话 · /stop [成员名|all] 停止任务 · /members 查看群成员 · "
+                "/todo <内容> 添加待办 · /help 查看帮助",
             )
             return notice
         raise ValueError("未知命令：%s" % cmd)
@@ -497,7 +572,7 @@ class ChatService:
             if not body and not atts:
                 raise ValueError("消息不能为空")
             available = self.get_agents()
-            if not atts and re.match(r"^/(?:new|rename|stop|members|todo|help)(?:\s|$)", body, re.IGNORECASE):
+            if not atts and re.match(r"^/(?:new|rename|reset|stop|members|todo|help)(?:\s|$)", body, re.IGNORECASE):
                 return self._run_slash_command(group_id, body, available)
             quoted = msg_view(self.db.one("SELECT * FROM gc_messages WHERE id = ? AND group_id = ?", (reply_to, group_id))) if reply_to else None
             with self.db.transaction():

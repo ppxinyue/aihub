@@ -550,3 +550,81 @@ class ChatTests(unittest.TestCase):
                 self.assertTrue(prompts.empty())
             finally:
                 svc.close()
+
+    def test_dead_session_auto_recovery_and_manual_reset(self):
+        calls = []
+
+        def flaky_turn(agent, member, group, prompt, act, save_session, cancellation):
+            calls.append((member["session_id"], prompt))
+            if not member["session_id"]:
+                if len(calls) == 1:
+                    save_session("dead-sess-1")
+                    return "first answer from old session", ""
+                save_session("fresh-sess-2")
+                return "recovered answer from fresh session", ""
+            if member["session_id"] == "dead-sess-1":
+                return "", (
+                    "unexpected status 409 Conflict: upstream returned an error response: "
+                    "the upstream account bound to this conversation is unavailable; "
+                    "start a new conversation without previous encrypted reasoning items"
+                )
+            return "normal follow-up", ""
+
+        with tempfile.TemporaryDirectory(prefix="aihub reset ") as directory:
+            root = Path(directory)
+            fake = {"id": "codex", "label": "Codex", "bin": "fake-codex", "default": None,
+                    "models": [], "free_model": True, "aliases": []}
+            svc = ChatService(root / "test.db", str(root / "groups"), {"codex": fake}, run_turn=flaky_turn)
+            try:
+                gid = svc.create_group("reset-group", "", "standard")["id"]
+                with svc.subscribe() as events:
+                    # Turn 1 creates dead-sess-1
+                    svc.send_user_message(gid, "@codex build launch video", None)
+                    mid = svc.group_detail(gid)["members"][0]["id"]
+                    while True:
+                        ev = json.loads(events.get(timeout=5))
+                        if ev["type"] == "member" and ev["member"]["id"] == mid and ev["member"]["state"] == "idle":
+                            if not svc.sessions.status(mid):
+                                break
+                    self.assertEqual(svc.get_member(mid)["session_id"], "dead-sess-1")
+
+                    # Turn 2 hits 409 Conflict on dead-sess-1 -> auto-resets session, includes recap, retries once, succeeds!
+                    svc.send_user_message(gid, "@codex-1 add multi-agent skill example", None)
+                    while True:
+                        ev = json.loads(events.get(timeout=5))
+                        if ev["type"] == "member" and ev["member"]["id"] == mid and ev["member"]["state"] == "idle":
+                            if not svc.sessions.status(mid):
+                                break
+                    self.assertEqual(len(calls), 3)
+                    self.assertEqual(calls[1][0], "dead-sess-1")
+                    self.assertIsNone(calls[2][0])
+                    self.assertIn("first answer from old session", calls[2][1])
+                    self.assertIn("add multi-agent skill example", calls[2][1])
+                    self.assertEqual(svc.get_member(mid)["session_id"], "fresh-sess-2")
+                    msgs = svc.group_detail(gid)["messages"]
+                    self.assertTrue(any("旧会话已失效" in m["body"] for m in msgs if m["kind"] == "system"))
+                    self.assertEqual(msgs[-1]["body"], "recovered answer from fresh session")
+
+                    # Manual /reset command clears session_id
+                    res = svc.send_user_message(gid, "/reset @codex-1", None)
+                    self.assertTrue(res["ok"])
+                    self.assertTrue(res["had_session"])
+                    self.assertIsNone(svc.get_member(mid)["session_id"])
+
+                    # HTTP route POST /api/members/<id>/reset works cleanly too
+                    server = Server(("127.0.0.1", 0), svc)
+                    thread = threading.Thread(target=server.serve_forever, daemon=True)
+                    thread.start()
+                    self.addCleanup(lambda: (server.shutdown(), server.server_close(), thread.join(5)))
+                    conn = http.client.HTTPConnection("127.0.0.1", server.server_address[1], timeout=5)
+                    try:
+                        conn.request("POST", "/api/members/%d/reset" % mid, b"{}", {"X-AIHub": "1"})
+                        resp = conn.getresponse()
+                        body = json.loads(resp.read().decode("utf-8"))
+                        self.assertEqual(resp.status, 200)
+                        self.assertTrue(body["ok"])
+                        self.assertFalse(body["had_session"])
+                    finally:
+                        conn.close()
+            finally:
+                svc.close()
