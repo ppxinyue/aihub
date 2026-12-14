@@ -1,6 +1,6 @@
 {
   "name": "aihub-chat",
-  "version": "1.2.0",
+  "version": "1.3.0",
   "description": "A local hub for the AI coding agents on your machine (Claude Code, Codex, Antigravity, DeepSeek Harness): shared notes + mailbox over MCP, a group-chat web UI, and a DeepSeek Harness plugin.",
   "license": "MIT",
   "main": "src/dsh/index.mjs",
