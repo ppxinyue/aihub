@@ -16,9 +16,11 @@ import csv
 import html
 import json
 import subprocess
+import sys
 import urllib.error
 import urllib.request
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
@@ -64,27 +66,73 @@ def fetch_npmjs(package, start, end):
     return {"daily": daily, "versions_last_week": versions_week}
 
 
-def fetch_github(repo):
-    meta = gh_json(f"repos/{repo}")
-    clones = gh_json(f"repos/{repo}/traffic/clones")
-    views = gh_json(f"repos/{repo}/traffic/views")
-    paths = gh_json(f"repos/{repo}/traffic/popular/paths")
-    referrers = gh_json(f"repos/{repo}/traffic/popular/referrers")
-    stars_raw = gh_json(f"repos/{repo}/stargazers?per_page=100", accept="application/vnd.github.star+json")
+def _log(msg, quiet=False):
+    if not quiet:
+        print(msg, file=sys.stderr, flush=True)
 
-    runs_data = gh_json(f"repos/{repo}/actions/runs?per_page=100")
+
+def fetch_github(repo, ci_run_jobs_cache=None, quiet=False):
+    cached = dict(ci_run_jobs_cache or {})
+    endpoints = {
+        "meta": (f"repos/{repo}", None),
+        "clones": (f"repos/{repo}/traffic/clones", None),
+        "views": (f"repos/{repo}/traffic/views", None),
+        "paths": (f"repos/{repo}/traffic/popular/paths", None),
+        "referrers": (f"repos/{repo}/traffic/popular/referrers", None),
+        "stars": (f"repos/{repo}/stargazers?per_page=100", "application/vnd.github.star+json"),
+        "runs": (f"repos/{repo}/actions/runs?per_page=100", None),
+    }
+    results = {}
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        futs = {
+            pool.submit(gh_json, ep, accept): key
+            for key, (ep, accept) in endpoints.items()
+        }
+        for fut in as_completed(futs):
+            results[futs[fut]] = fut.result()
+
+    meta = results["meta"]
+    clones = results["clones"]
+    views = results["views"]
+    paths = results["paths"]
+    referrers = results["referrers"]
+    stars_raw = results["stars"]
+    runs_data = results["runs"]
+
     ci_runs_by_day = Counter()
     ci_jobs_by_day = Counter()
+    to_fetch = []
     for run in runs_data.get("workflow_runs") or []:
         day = (run.get("created_at") or "")[:10]
         if not day:
             continue
         ci_runs_by_day[day] += 1
-        try:
-            jobs = gh_json(f"repos/{repo}/actions/runs/{run['id']}/jobs?per_page=100").get("jobs") or []
-            ci_jobs_by_day[day] += len(jobs)
-        except (subprocess.SubprocessError, ValueError, OSError):
-            pass
+        rid = str(run["id"])
+        if rid in cached and isinstance(cached[rid], dict) and "jobs" in cached[rid]:
+            ci_jobs_by_day[day] += int(cached[rid]["jobs"])
+        else:
+            to_fetch.append((rid, day, run.get("status") == "completed"))
+
+    if to_fetch:
+        _log(f"  · 拉取 {len(to_fetch)} 次未缓存的 CI run 明细（并发中）...", quiet=quiet)
+        def _fetch_jobs(rid):
+            try:
+                return len(gh_json(f"repos/{repo}/actions/runs/{rid}/jobs?per_page=100").get("jobs") or [])
+            except (subprocess.SubprocessError, ValueError, OSError):
+                return None
+
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            futs = {
+                pool.submit(_fetch_jobs, rid): (rid, day, is_done)
+                for rid, day, is_done in to_fetch
+            }
+            for fut in as_completed(futs):
+                rid, day, is_done = futs[fut]
+                cnt = fut.result()
+                if cnt is not None:
+                    ci_jobs_by_day[day] += cnt
+                    if is_done:
+                        cached[rid] = {"day": day, "jobs": cnt}
 
     owner = repo.split("/", 1)[0].lower()
     stargazers = [
@@ -121,6 +169,7 @@ def fetch_github(repo):
         "popular_paths": paths or [],
         "referrers": referrers or [],
         "daily": daily,
+        "ci_run_jobs": cached,
     }
 
 
@@ -157,10 +206,8 @@ def merge_history(history, npmmirror, npmjs, github, since=DEFAULT_SINCE):
             for key in ("gh_clones", "gh_clone_uniques", "gh_views", "gh_view_uniques", "ci_jobs", "ci_runs"):
                 if key in fields:
                     row[key] = int(fields[key])
-    # Drop any future placeholder dates from earlier runs
-    for day in list(days):
-        if day > today:
-            del days[day]
+        if github.get("ci_run_jobs"):
+            merged.setdefault("ci_run_jobs", {}).update(github["ci_run_jobs"])
         merged["github_summary"] = {
             "repo": github.get("repo"),
             "stars": github.get("stars", 0),
@@ -173,6 +220,11 @@ def merge_history(history, npmmirror, npmjs, github, since=DEFAULT_SINCE):
             "popular_paths": github.get("popular_paths") or [],
             "referrers": github.get("referrers") or [],
         }
+
+    # Drop any future placeholder dates from earlier runs
+    for day in list(days):
+        if day > today:
+            del days[day]
 
     merged["updated_at"] = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     return merged
@@ -742,9 +794,24 @@ def main(argv=None):
     history = json.loads(hist_path.read_text(encoding="utf-8")) if hist_path.is_file() else {}
 
     end_day = (date.today() + timedelta(days=1)).isoformat()
-    npmmirror = fetch_npmmirror(args.package, args.since, end_day)
-    npmjs = fetch_npmjs(args.package, args.since, end_day)
-    github = None if args.no_github else fetch_github(args.repo)
+    quiet = args.json
+    _log(f"正在并发拉取 {args.package} 统计数据（npmmirror / npmjs" + ("" if args.no_github else " / GitHub") + "）...", quiet=quiet)
+
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        f_mirror = pool.submit(fetch_npmmirror, args.package, args.since, end_day)
+        f_npmjs = pool.submit(fetch_npmjs, args.package, args.since, end_day)
+        f_github = (
+            None
+            if args.no_github
+            else pool.submit(fetch_github, args.repo, history.get("ci_run_jobs"), quiet)
+        )
+        npmmirror = f_mirror.result()
+        _log("  ✓ npmmirror 已就绪", quiet=quiet)
+        npmjs = f_npmjs.result()
+        _log("  ✓ npmjs.org 已就绪", quiet=quiet)
+        github = None if f_github is None else f_github.result()
+        if github is not None:
+            _log("  ✓ GitHub Traffic & CI 已就绪", quiet=quiet)
 
     merged = merge_history(history, npmmirror, npmjs, github, since=args.since)
     summary = summarize(merged)

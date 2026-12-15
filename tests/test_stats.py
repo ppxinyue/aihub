@@ -87,3 +87,20 @@ class StatsScriptTests(unittest.TestCase):
             html_out = stats.render_html(summary, "aihub-chat", "ppxinyue/aihub")
             self.assertIn("aihub-chat", html_out)
             self.assertIn("leoxxd", html_out)
+
+    def test_merge_handles_no_github_and_caches_ci_run_jobs(self):
+        stats = load_stats_module()
+        initial = {
+            "days": {"2026-12-08": {"gh_clones": 72, "ci_jobs": 14}},
+            "github_summary": {"repo": "ppxinyue/aihub", "stars": 2, "external_stars": 1},
+            "ci_run_jobs": {"100": {"day": "2026-12-08", "jobs": 7}},
+        }
+        merged = stats.merge_history(
+            initial,
+            {"daily": {"2026-12-08": 13}, "versions": {}},
+            {"daily": {"2026-12-08": 303}, "versions_last_week": {}},
+            None,
+            since="2026-12-08",
+        )
+        self.assertEqual(merged["github_summary"]["stars"], 2)
+        self.assertEqual(merged["ci_run_jobs"]["100"]["jobs"], 7)
