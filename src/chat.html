@@ -1294,6 +1294,19 @@ main::before {
 .files a.file span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .files a.file small { color: var(--muted); font-family: var(--font-mono); font-size: 11px; white-space: nowrap; }
 .files a.file svg { width: 14px; height: 14px; color: var(--muted); }
+/* Markdown 内嵌图片 ![alt](https://...)：正文里直接显示，点击放大 */
+.md-img-btn { display: inline-block; max-width: 100%; padding: 0; margin: 2px 0; border: 0; background: none; cursor: zoom-in; vertical-align: top; line-height: 0; border-radius: 12px; }
+.md-img-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.md-img { display: block; max-width: min(100%, 460px); max-height: 340px; width: auto; height: auto; border-radius: 12px; border: 1px solid var(--line); background: var(--code); box-shadow: var(--shadow-xs); transition: transform .22s var(--spring), box-shadow .22s var(--spring); }
+.md-img-btn:hover .md-img { transform: scale(1.015); box-shadow: var(--shadow-sm); }
+#imgZoomDlg { width: auto; max-width: 94vw; max-height: 94vh; padding: 12px; border-radius: 20px; }
+#imgZoomDlg[open] { display: flex; flex-direction: column; gap: 10px; }
+.img-zoom-pic { display: block; max-width: min(92vw, 1680px); max-height: calc(94vh - 96px); width: auto; height: auto; object-fit: contain; border-radius: 12px; background: var(--code); }
+.img-zoom-bar { display: flex; align-items: center; gap: 12px; font-size: 12.5px; color: var(--muted); min-width: 0; }
+.img-zoom-bar span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.img-zoom-bar a { color: var(--accent); text-decoration: none; white-space: nowrap; }
+.img-zoom-bar a:hover { text-decoration: underline; }
+.img-zoom-bar .btn { padding: 5px 14px; font-size: 12.5px; }
 main.drag .box { border-color: var(--accent); box-shadow: 0 0 0 5px var(--accent-soft), var(--shadow-md); transform: translateY(-2px); }
 
 /* ─── 右侧成员栏：Script 极简纯白卡片列 ─── */
@@ -1805,6 +1818,15 @@ body.compact .bubble { padding-top: 8px; padding-bottom: 8px; }
   </div>
 </dialog>
 
+<dialog id="imgZoomDlg">
+  <img class="img-zoom-pic" id="imgZoomPic" alt="">
+  <div class="img-zoom-bar">
+    <span id="imgZoomCap"></span>
+    <a id="imgZoomOpen" target="_blank" rel="noopener noreferrer">新标签打开 ↗</a>
+    <button type="button" class="btn" id="imgZoomClose">关闭</button>
+  </div>
+</dialog>
+
 <div id="toast"></div>
 
 <script>
@@ -2048,17 +2070,33 @@ const MD_LITERAL = new RegExp([
   /\\[^\n]/.source,
 ].join('|'), 'g');
 
+function mdImgHtml(alt, url) {
+  // ![alt](https://...) → 内联显示，点一下放大看原图。alt / url 已经过 esc()，可直接放进属性。
+  const title = alt ? `${alt} · 点击放大` : '点击放大';
+  return `<button type="button" class="md-img-btn" data-zoom="${url}" data-zoom-alt="${alt}" title="${title}">`
+    + `<img class="md-img" src="${url}" alt="${alt}" loading="lazy" decoding="async" referrerpolicy="no-referrer"></button>`;
+}
 function mdInline(str) {
-  return str
-    .replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, '<a class="md-link" href="$2" target="_blank" rel="noopener noreferrer">$1</a>')
+  const held = [];  // 已生成的 HTML 片段先存起来，后面的粗体 / @ 提及替换不会动到标签里的属性
+  const keep = html => `\u0000H${held.push(html) - 1}\u0000`;
+  const emph = s => s
+    .replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>')
+    .replace(/(^|[^A-Za-z0-9_@.])@([A-Za-z0-9_\-]+)/g, '$1<span class="at">@$2</span>');
+  str = str
+    .replace(/!\[([^\]]*)\]\((https?:\/\/[^\s)]+)(?:\s+(?:&quot;|')[^)]*)?\)/g, (_, alt, url) => keep(mdImgHtml(alt, url)))
+    .replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, (_, label, url) => {
+      if (/^\u0000H\d+\u0000$/.test(label)) return label;  // [![alt](图)](链接)：图本身可点开放大，不再套一层链接
+      return keep(`<a class="md-link" href="${url}" target="_blank" rel="noopener noreferrer">${emph(label)}</a>`);
+    })
     .replace(/\[([^\]]+)\]\(file:\/\/([^\s)]+)\)/g, (_, label, rawPath) => {
       let decoded = rawPath;
       try { decoded = decodeURIComponent(rawPath); } catch (_) {}
       const path = esc(decoded.replace(/\u0000/g, ''));
-      return `<button type="button" class="file-ref" data-copy="${path}" title="点击复制路径：${path}">${label}</button>`;
-    })
-    .replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>')
-    .replace(/(^|[^A-Za-z0-9_@.])@([A-Za-z0-9_\-]+)/g, '$1<span class="at">@$2</span>');
+      return keep(`<button type="button" class="file-ref" data-copy="${path}" title="点击复制路径：${path}">${emph(label)}</button>`);
+    });
+  let out = emph(str);
+  for (let n = 0; n < 5 && out.includes('\u0000H'); n++) out = out.replace(/\u0000H(\d+)\u0000/g, (_, i) => held[+i]);
+  return out;
 }
 
 function splitTableRow(line) {
@@ -3492,10 +3530,11 @@ document.body.addEventListener('click', async e => {
     if (node) { node.outerHTML = msgHtml(m, false); applyMsgFold(); }
     return;
   }
-  const el = e.target.closest('[data-reply],[data-copymsg],[data-recall],[data-reedit],[data-copy],[data-copycode],[data-at],[data-rename],[data-reset],[data-stop],[data-jump],[data-new],[data-theme-set],[data-rmatt],[data-prevatt],[data-pick]');
+  const el = e.target.closest('[data-reply],[data-copymsg],[data-recall],[data-reedit],[data-copy],[data-copycode],[data-at],[data-rename],[data-reset],[data-stop],[data-jump],[data-new],[data-theme-set],[data-rmatt],[data-prevatt],[data-pick],[data-zoom]');
   if (!el) return;
   const d = el.dataset;
-  if (d.rmatt) { const hit = S.atts.find(a => a.key === +d.rmatt); revokeAtt(hit); S.atts = S.atts.filter(a => a.key !== +d.rmatt); renderAtts(); }
+  if (d.zoom) { e.preventDefault(); openImgZoom(d.zoom, d.zoomAlt || ''); }
+  else if (d.rmatt) { const hit = S.atts.find(a => a.key === +d.rmatt); revokeAtt(hit); S.atts = S.atts.filter(a => a.key !== +d.rmatt); renderAtts(); }
   else if (d.prevatt) { await openAttPreview(+d.prevatt); }
   else if (d.reply) { setReply(+d.reply); $('input').focus(); }
   else if (d.recall) {
@@ -3585,6 +3624,17 @@ $('delGroup').onclick = async () => {
 $('newGroup').onclick = newGroup;
 $('dCancel').onclick = () => $('dlg').close();
 $('attPrevClose').onclick = () => $('attPrevDlg').close();
+function openImgZoom(src, alt) {
+  if (!src) return;
+  const dlg = $('imgZoomDlg'), pic = $('imgZoomPic');
+  pic.src = src; pic.alt = alt || '';
+  $('imgZoomCap').textContent = alt || '';
+  $('imgZoomOpen').href = src;
+  dlg.showModal();
+}
+$('imgZoomClose').onclick = () => $('imgZoomDlg').close();
+$('imgZoomDlg').addEventListener('click', e => { if (e.target === $('imgZoomDlg')) $('imgZoomDlg').close(); });
+$('imgZoomDlg').addEventListener('close', () => { $('imgZoomPic').removeAttribute('src'); });
 $('attPrevDlg').addEventListener('click', e => { if (e.target === $('attPrevDlg')) $('attPrevDlg').close(); });
 $('attPrevDlg').addEventListener('close', () => { clearAttPrevBlob(); attPrevText = ''; $('attPrevBody').innerHTML = ''; });
 $('attPrevCopy').onclick = async () => {
