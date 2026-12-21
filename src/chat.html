@@ -2521,16 +2521,44 @@ async function loadState() {
   renderSide(); syncDocTitle();
   hydrateGroups();
 }
+// 每个群各自保留没发出去的输入（文字 + 正在回复的消息），切群时不互相串
+const DRAFTS = new Map();  // gid -> { text, replyTo, autoAt }
+function stashDraft(gid) {
+  if (!gid) return;
+  const text = $('input').value;
+  if (text.trim() || S.replyTo) DRAFTS.set(gid, { text, replyTo: S.replyTo || null, autoAt: S.autoAt || '' });
+  else DRAFTS.delete(gid);
+}
+function clearComposer() {
+  S.replyTo = null; S.autoAt = '';
+  $('reply').style.display = 'none';
+  $('input').value = ''; hidePop(); autosize();
+}
 async function openGroup(id) {
+  const prev = S.gid, switching = prev !== id;
+  if (switching) {  // 先把当前群的草稿收好，再换上目标群自己的草稿；同一个群重新加载（如断线重连）时不动输入框
+    stashDraft(prev);
+    const draft = DRAFTS.get(id);
+    clearComposer();
+    if (draft) { $('input').value = draft.text; S.autoAt = draft.autoAt; autosize(); }
+  }
   S.gid = id; localStorage.setItem('aihub.gid', id);
   const d = await api('/api/groups/' + id);
-  S.group = d.group; S.members = d.members; S.messages = d.messages; setReply(null);
+  S.group = d.group; S.members = d.members; S.messages = d.messages;
+  if (S.gid === id) {  // 消息到了再恢复「正在回复」；被回复的消息已不在时就只留文字
+    const want = switching ? (DRAFTS.get(id) || {}).replyTo : S.replyTo;
+    setReply(want && S.messages.some(m => m.id === want) ? want : null, { autoAt: false });
+  }
   syncGroupFromDetail(id, d);
   S.atts.filter(a => a.gid !== id).forEach(revokeAtt);
   S.atts = S.atts.filter(a => a.gid === id); renderAtts();
   renderSide(); renderHeader(); renderMembers(); renderMessages(); syncSendBtn(); syncDocTitle(); $('input').focus();
 }
-function closeGroup() { S.gid = S.group = null; S.members = []; S.messages = []; renderSide(); renderHeader(); renderMembers(); renderMessages(); syncDocTitle(); }
+function closeGroup(dropDraft) {
+  if (dropDraft) DRAFTS.delete(S.gid); else stashDraft(S.gid);  // 群被删了就丢掉它的草稿；只是隐藏 / 归档则留着
+  clearComposer();
+  S.gid = S.group = null; S.members = []; S.messages = []; renderSide(); renderHeader(); renderMembers(); renderMessages(); syncDocTitle();
+}
 
 // 侧栏待办：只显示未完成项，勾选完成后移入「历史 → 待办」日历；点文字直接改，回车或点别处保存，Esc 取消
 let TODOS = [];
@@ -2590,7 +2618,7 @@ function onEvent(e) {
   if (e.type === 'groups') return loadState().then(() => {
     if (!S.gid) return;
     const g = S.groups.find(x => x.id === S.gid);
-    if (!g) closeGroup(); else { S.group = g; renderHeader(); }
+    if (!g) closeGroup(true); else { S.group = g; renderHeader(); }
   });
   if (e.group_id) {
     const m = gm(e.group_id);
@@ -2844,10 +2872,14 @@ async function send() {
   if ((!body && !atts.length) || !S.gid) return;
   if (atts.some(a => a.uploading)) return toast('附件还在上传，稍等一下再发');
   $('input').value = ''; autosize(); hidePop();
-  const reply = S.replyTo; setReply(null);
+  const reply = S.replyTo, gid = S.gid; setReply(null);
   S.atts = []; renderAtts();
-  try { await api(`/api/groups/${S.gid}/messages`, { body, reply_to: reply, attachments: atts.map(a => a.file) }); atts.forEach(revokeAtt); }
-  catch (err) { toast('发送失败：' + err.message); $('input').value = body; setReply(reply, { autoAt: false }); S.atts = atts.concat(S.atts); renderAtts(); syncSendBtn(); }
+  try { await api(`/api/groups/${gid}/messages`, { body, reply_to: reply, attachments: atts.map(a => a.file) }); atts.forEach(revokeAtt); }
+  catch (err) {
+    toast('发送失败：' + err.message);
+    if (S.gid !== gid) { DRAFTS.set(gid, { text: body, replyTo: reply || null, autoAt: '' }); atts.forEach(revokeAtt); return; }
+    $('input').value = body; setReply(reply, { autoAt: false }); S.atts = atts.concat(S.atts); renderAtts(); syncSendBtn();
+  }
 }
 function autosize() { const t = $('input'); t.style.height = 'auto'; t.style.height = Math.min(t.scrollHeight, 200) + 'px'; syncSendBtn(); }
 
@@ -3619,7 +3651,7 @@ $('perm').onchange = async () => {
 $('pinGroup').onclick = () => { if (S.gid) togglePin(S.gid, $('pinGroup')); };
 $('delGroup').onclick = async () => {
   if (!confirm(`删除群「${S.group.name}」？各 agent 自己的会话和工作目录里的文件不会动。`)) return;
-  await api(`/api/groups/${S.gid}/delete`, {}); closeGroup(); loadState();
+  await api(`/api/groups/${S.gid}/delete`, {}); closeGroup(true); loadState();
 };
 $('newGroup').onclick = newGroup;
 $('dCancel').onclick = () => $('dlg').close();
