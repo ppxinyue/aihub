@@ -1365,11 +1365,11 @@ main.drag .box { border-color: var(--accent); box-shadow: 0 0 0 5px var(--accent
   50% { opacity: 0.45; transform: scale(0.88); }
 }
 .mem small { display: block; font-family: var(--font-mono); font-size: 11px; color: var(--muted); margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.mem .ops { display: flex; gap: 4px; margin: 9px 0 0 40px; }
+.mem .ops { display: flex; flex-wrap: wrap; gap: 4px; margin: 9px 0 0 40px; }
 .mem .ops button { color: var(--muted); font-size: 11.5px; padding: 2px 8px; border-radius: 7px; border: 1px solid transparent; transition: background .15s var(--spring), color .15s var(--spring), border-color .15s; }
 .mem .ops button:hover { background: var(--soft); color: var(--text); border-color: var(--line); }
 .mem .ops button:active { transform: scale(0.95); }
-.mem .ops button.stop-btn:hover { background: var(--warn-soft); color: var(--warn); border-color: transparent; }
+.mem .ops button.stop-btn:hover, .mem .ops button.rm-btn:hover { background: var(--warn-soft); color: var(--warn); border-color: transparent; }
 
 .pill { margin-left: auto; font-size: 10.5px; font-weight: 580; padding: 1.5px 8px; border-radius: 99px; background: var(--soft); color: var(--muted); }
 .pill.run { background: color-mix(in srgb, var(--ag, var(--accent)) 12%, transparent); color: var(--ag, var(--accent)); border: 1px solid color-mix(in srgb, var(--ag, var(--accent)) 24%, transparent); }
@@ -2389,7 +2389,7 @@ function renderMembers() {
   $('members').innerHTML = S.members.length
     ? S.members.map(m => `<div class="mem ${brandOf(m.agent, m.model) || m.agent} ${m.state === 'running' ? 'is-run' : ''}" data-mid="${m.id}" data-agent="${m.agent}">
       <div class="l1">${modelIco(m.agent, 'md', m.model)}<div class="m-info"><div class="m-name-row"><span>${esc(m.name)}</span>${m.state === 'running' ? `<span class="pill run">工作中${m.started_ts ? ` <span data-since="${m.started_ts}">${fmtElapsed(m.started_ts)}</span>` : ''}</span>` : m.state === 'queued' ? '<span class="pill">排队</span>' : ''}</div><small title="${esc(modelName(m))}">${esc(modelName(m))}</small></div></div>
-      <div class="ops"><button data-at="${esc(m.name)}">@ 提及</button><button data-rename="${m.id}">改名</button>${m.session_id ? `<button data-copy="${esc(resumeCmd(m))}">复制会话</button>` : ''}${m.session_id && m.state === 'idle' ? `<button data-reset="${m.id}" title="清空旧会话，下次发消息开启新会话">新会话</button>` : ''}${m.state !== 'idle' ? `<button class="stop-btn" data-stop="${m.id}">停止</button>` : ''}</div></div>`).join('')
+      <div class="ops"><button data-at="${esc(m.name)}">@ 提及</button><button data-rename="${m.id}">改名</button>${m.session_id ? `<button data-copy="${esc(resumeCmd(m))}">复制会话</button>` : ''}${m.session_id && m.state === 'idle' ? `<button data-reset="${m.id}" title="清空旧会话，下次发消息开启新会话">新会话</button>` : ''}${m.state === 'idle' ? `<button class="rm-btn" data-remove="${m.id}" title="把这个成员移出本群（历史消息保留，它自己的会话不受影响）">移除</button>` : ''}${m.state !== 'idle' ? `<button class="stop-btn" data-stop="${m.id}">停止</button>` : ''}</div></div>`).join('')
     : '<div class="members-empty">群内还没有成员<br>输入 @ 选择一位 agent 加入</div>';
   renderWorking();
 }
@@ -2628,6 +2628,9 @@ function onEvent(e) {
       else { m.running.delete(e.member.id); m.queued.delete(e.member.id); }
       m.hydrated = true;
       renderSide(); syncDocTitle();
+    } else if (e.type === 'member_removed') {
+      m.running.delete(e.member_id); m.queued.delete(e.member_id);
+      renderSide(); syncDocTitle();
     } else if (e.type === 'message' && e.message) {
       const msg = e.message;
       m.lastMsgId = Math.max(m.lastMsgId, msg.id);
@@ -2648,6 +2651,14 @@ function onEvent(e) {
     }
   }
   if (e.group_id !== S.gid) return;
+  if (e.type === 'member_removed') {
+    S.members = S.members.filter(x => x.id !== e.member_id);
+    WORK_TRACE_OPEN.delete(e.member_id);
+    const stick = nearBottom(), top = $('msgs').scrollTop;
+    renderMembers(); renderMessages();  // 它的旧消息还在，只是不再带成员头像和模型标签
+    if (!stick) $('msgs').scrollTop = top;
+    return;
+  }
   if (e.type === 'member_renamed') {
     S.messages.forEach(x => { if (x.sender === e.old && x.kind !== 'user' && x.kind !== 'system') x.sender = e.member.name; });
     const i = S.members.findIndex(x => x.id === e.member.id);
@@ -2888,6 +2899,7 @@ const SLASH_CMDS = [
   { cmd: 'new', ins: '/new ', label: '/new', sub: '<agent> [model] [name]　按类型、模型与名字新建成员', keepOpen: true },
   { cmd: 'rename', ins: '/rename ', label: '/rename', sub: '<旧名> <新名>　修改已有成员名字', keepOpen: true },
   { cmd: 'reset', ins: '/reset ', label: '/reset', sub: '<成员名>　清空旧会话，下次发消息开启新会话', keepOpen: true },
+  { cmd: 'remove', ins: '/remove ', label: '/remove', sub: '<成员名>　把空闲的成员移出本群（历史消息保留）', keepOpen: true },
   { cmd: 'stop', ins: '/stop ', label: '/stop', sub: '[成员名|all]　停止正在运行或排队的成员', keepOpen: true },
   { cmd: 'members', ins: '/members', label: '/members', sub: '查看当前群成员、模型与状态' },
   { cmd: 'todo', ins: '/todo ', label: '/todo', sub: '<待办内容>　快速添加一条全局待办' },
@@ -3562,7 +3574,7 @@ document.body.addEventListener('click', async e => {
     if (node) { node.outerHTML = msgHtml(m, false); applyMsgFold(); }
     return;
   }
-  const el = e.target.closest('[data-reply],[data-copymsg],[data-recall],[data-reedit],[data-copy],[data-copycode],[data-at],[data-rename],[data-reset],[data-stop],[data-jump],[data-new],[data-theme-set],[data-rmatt],[data-prevatt],[data-pick],[data-zoom]');
+  const el = e.target.closest('[data-reply],[data-copymsg],[data-recall],[data-reedit],[data-copy],[data-copycode],[data-at],[data-rename],[data-reset],[data-remove],[data-stop],[data-jump],[data-new],[data-theme-set],[data-rmatt],[data-prevatt],[data-pick],[data-zoom]');
   if (!el) return;
   const d = el.dataset;
   if (d.zoom) { e.preventDefault(); openImgZoom(d.zoom, d.zoomAlt || ''); }
@@ -3636,6 +3648,16 @@ document.body.addEventListener('click', async e => {
       el.classList.remove('confirming');
       el.textContent = '新会话';
       toast(err.message === 'not found' ? '重置失败：后端服务还是旧版本，请重启 aihub chat 后重试' : '重置失败：' + err.message);
+    }
+  }
+  else if (d.remove) {
+    const mem = S.members.find(x => x.id === +d.remove); if (!mem) return;
+    if (!confirm(`把 ${mem.name} 移出群「${S.group.name}」？\n历史消息会保留；它在原 agent 应用里的会话和工作目录里的文件不会动。`)) return;
+    try {
+      await api(`/api/members/${mem.id}/delete`, {});
+      toast(`已移除 ${mem.name}`);
+    } catch (err) {
+      toast(err.message === 'not found' ? '移除失败：后端服务还是旧版本，请重启 aihub chat 后重试' : '移除失败：' + err.message);
     }
   }
   else if (d.stop) await api(`/api/members/${d.stop}/stop`, {});

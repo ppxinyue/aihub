@@ -100,6 +100,7 @@ Type `/` in the chat input for autocomplete:
 | `/new <agent> [model] [name]` | Add a member with a specific agent, model (`default` for default), and optional name (e.g. `/new claude opus reviewer`) |
 | `/rename <member> <new-name>` | Rename an idle member in the current group |
 | `/reset <member>` | Clear a member's saved session so the next message starts a fresh conversation |
+| `/remove <member>` | Remove an idle member from the current group; its past messages stay and its own agent session is untouched |
 | `/stop [member\|all]` | Stop a running/queued member, or stop all active members (default `all`) |
 | `/members` | List current group members, models, and live status |
 | `/todo <text>` | Quickly add a global todo item |

@@ -195,6 +195,9 @@ class Handler(BaseHTTPRequestHandler):
             m = re.match(r"^/api/members/(\d+)/reset$", path)
             if m:
                 return self.send_json(self.service.reset_member_session(int(m.group(1))))
+            m = re.match(r"^/api/members/(\d+)/delete$", path)
+            if m:
+                return self.send_json(self.service.remove_member(int(m.group(1))))
             m = re.match(r"^/api/members/(\d+)/stop$", path)
             if m:
                 self.service.sessions.stop(int(m.group(1)))

@@ -180,6 +180,14 @@ class ChatTests(unittest.TestCase):
         self.assertEqual(request("POST", base + "/messages", data, {"X-AIHub": "1"})[0], 200)
         history = json.loads(request("GET", "/api/history?q=search")[2])
         self.assertEqual(history["items"][0]["attachments"][0]["name"], "图.svg")
+        self.service.send_user_message(self.group, "/new codex special temp", None)
+        temp_id = self.service.group_detail(self.group)["members"][0]["id"]
+        member_url = "/api/members/%d/delete" % temp_id
+        self.assertEqual(request("POST", member_url, b"{}")[0], 403)
+        status, _, content = request("POST", member_url, b"{}", {"X-AIHub": "1"})
+        self.assertEqual((status, json.loads(content)["removed"]), (200, "temp"))
+        self.assertEqual(json.loads(request("GET", base)[2])["members"], [])
+        self.assertEqual(request("POST", member_url, b"{}", {"X-AIHub": "1"})[0], 400)
         self.assertEqual(request("POST", base + "/delete", b"{}", {"X-AIHub": "1"})[0], 200)
         self.assertEqual(request("GET", base)[0], 400)
         cal_status, _, cal_body = request("GET", "/api/todo-calendar")
@@ -285,7 +293,7 @@ class ChatTests(unittest.TestCase):
         self.assertEqual(empty_res["kind"], "system")
         self.assertEqual(empty_res["members"], [])
         help_res = self.service.send_user_message(self.group, "/help", None)
-        for token in ("/new", "/rename", "/stop", "/members", "/todo", "/help"):
+        for token in ("/new", "/rename", "/remove", "/stop", "/members", "/todo", "/help"):
             self.assertIn(token, help_res["body"])
 
         # /todo adds a global todo and validates empty input
@@ -338,6 +346,68 @@ class ChatTests(unittest.TestCase):
             self.assertIn("/Users/demo/app.py", prompt)
             self.finish.set()
             self.wait_idle(events, member3["id"])
+
+    def test_remove_member_requires_idle_keeps_history_and_never_reuses_name(self):
+        def next_event(events, kind):
+            while True:
+                event = json.loads(events.get(timeout=5))
+                if event["type"] == kind:
+                    return event
+
+        with self.service.subscribe() as events:
+            self.service.send_user_message(self.group, "@codex first job", None)
+            member, _ = self.started.get(timeout=5)
+            mid = member["id"]
+            self.assertEqual(member["name"], "codex-1")
+            # 工作中不能移除，成员和它的任务都原样保留
+            with self.assertRaisesRegex(ValueError, "正在工作"):
+                self.service.remove_member(mid)
+            with self.assertRaisesRegex(ValueError, "正在工作"):
+                self.service.send_user_message(self.group, "/remove codex-1", None)
+            self.assertIsNotNone(self.service.get_member(mid))
+            self.finish.set()
+            self.wait_idle(events, mid)
+            self.service.send_user_message(self.group, "/new codex special keeper", None)
+
+            removed = self.service.remove_member(mid)
+            self.assertEqual((removed["kind"], removed["removed"]), ("system", "codex-1"))
+            self.assertIn("codex-1", removed["body"])
+            event = next_event(events, "member_removed")
+            self.assertEqual((event["group_id"], event["member_id"], event["name"]), (self.group, mid, "codex-1"))
+
+            detail = self.service.group_detail(self.group)
+            self.assertEqual([m["name"] for m in detail["members"]], ["keeper"])
+            # 历史消息还在，发送者名字不变
+            self.assertTrue(any(m["kind"] == "agent" and m["sender"] == "codex-1" and m["body"] == "fake answer"
+                                for m in detail["messages"]))
+            with self.assertRaisesRegex(ValueError, "成员不存在"):
+                self.service.remove_member(mid)
+
+            # 再 @ 旧名字不会转发给任何人，也不会悄悄新建
+            self.service.send_user_message(self.group, "@codex-1 are you there", None)
+            self.assertTrue(self.started.empty())
+            self.assertEqual([m["name"] for m in self.service.group_detail(self.group)["members"]], ["keeper"])
+            # 回复它的旧消息（不写 @）同样不转发
+            old_reply = next(m for m in detail["messages"] if m["kind"] == "agent" and m["sender"] == "codex-1")
+            self.service.send_user_message(self.group, "follow up without mention", old_reply["id"])
+            self.assertTrue(self.started.empty())
+
+            # 新建同类型成员不会复用已移除成员的名字，免得旧消息被算到新成员头上
+            self.service.send_user_message(self.group, "@codex second job", None)
+            fresh, _ = self.started.get(timeout=5)
+            self.assertEqual(fresh["name"], "codex-2")
+            self.assertNotEqual(fresh["id"], mid)
+            self.wait_idle(events, fresh["id"])
+
+            # /remove 命令：@ 前缀可有可无，参数和名字都要校验
+            by_command = self.service.send_user_message(self.group, "/remove @keeper", None)
+            self.assertEqual(by_command["removed"], "keeper")
+            self.assertEqual(next_event(events, "member_removed")["name"], "keeper")
+            with self.assertRaisesRegex(ValueError, "用法"):
+                self.service.send_user_message(self.group, "/remove", None)
+            with self.assertRaisesRegex(ValueError, "没有叫 ghost"):
+                self.service.send_user_message(self.group, "/remove ghost", None)
+            self.assertEqual([m["name"] for m in self.service.group_detail(self.group)["members"]], ["codex-2"])
 
     def test_recall_message_cancels_running_and_queued_turns_and_updates_db(self):
         with self.service.subscribe() as events:

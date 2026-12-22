@@ -316,9 +316,12 @@ class ChatService:
                 raise ValueError("群里已经有叫 %s 的成员了" % name)
         else:
             prefix = agent_id + "-"
-            suffixes = [row["name"][len(prefix):] for row in rows if row["name"].startswith(prefix)]
+            # 已移除成员的名字还留在历史消息里；自动编号时一并避开，免得旧消息被算到新成员头上
+            used = names | {row["sender"] for row in self.db.q(
+                "SELECT DISTINCT sender FROM gc_messages WHERE group_id = ? AND kind = 'agent'", (group_id,))}
+            suffixes = [name[len(prefix):] for name in used if name.startswith(prefix)]
             number = max((int(suffix) for suffix in suffixes if suffix.isdecimal()), default=0) + 1
-            while "%s-%d" % (agent_id, number) in names:
+            while "%s-%d" % (agent_id, number) in used:
                 number += 1
             name = "%s-%d" % (agent_id, number)
         mid = self.db.x("INSERT INTO gc_members(group_id, name, agent, model, created_at) VALUES(?,?,?,?,?)",
@@ -384,7 +387,7 @@ class ChatService:
         return dict(notice, member=self.member_view(mem))
 
     def _run_slash_command(self, group_id, body, available):
-        """处理群聊斜杠命令：/new /rename /stop /members /todo /help。"""
+        """处理群聊斜杠命令：/new /rename /reset /remove /stop /members /todo /help。"""
         cmd, _, rest = body.partition(" ")
         cmd, rest = cmd.lower(), rest.strip()
         if cmd == "/new":
@@ -408,6 +411,15 @@ class ChatService:
             if not target:
                 raise ValueError("群里没有叫 %s 的成员" % tokens[0].lstrip("@"))
             return self.reset_member_session(target["id"])
+        if cmd == "/remove":
+            tokens = rest.split()
+            if len(tokens) != 1:
+                raise ValueError("用法：/remove <成员名>，例如 /remove claude-1")
+            key = tokens[0].lstrip("@").lower()
+            target = self.db.one("SELECT * FROM gc_members WHERE group_id = ? AND lower(name) = ?", (group_id, key))
+            if not target:
+                raise ValueError("群里没有叫 %s 的成员" % tokens[0].lstrip("@"))
+            return self.remove_member(target["id"])
         if cmd == "/stop":
             tokens = rest.split()
             if len(tokens) > 1:
@@ -456,7 +468,7 @@ class ChatService:
             notice = self._post_system(
                 group_id,
                 "可用命令：/new <agent> [model] [name] 新建成员 · /rename <旧名> <新名> 改名 · "
-                "/reset <成员名> 重置会话 · /stop [成员名|all] 停止任务 · /members 查看群成员 · "
+                "/reset <成员名> 重置会话 · /remove <成员名> 移出本群 · /stop [成员名|all] 停止任务 · /members 查看群成员 · "
                 "/todo <内容> 添加待办 · /help 查看帮助",
             )
             return notice
@@ -493,6 +505,24 @@ class ChatService:
             mem = self.db.one("SELECT * FROM gc_members WHERE id = ?", (member_id,))
             self.broadcast({"type": "member_renamed", "group_id": m["group_id"], "old": old, "member": self.member_view(mem)})
             return self.member_view(mem)
+
+    def remove_member(self, member_id):
+        """把成员移出工作群。工作中或排队中不能移（先停止或等它空闲），免得这一轮的回复没了着落。
+        历史消息原样保留；它在原 agent 应用里的会话和工作目录里的文件都不动。"""
+        with self._dispatch_lock:
+            m = self.db.one("SELECT * FROM gc_members WHERE id = ?", (member_id,))
+            if not m:
+                raise ValueError("成员不存在")
+            if self.sessions.status(member_id):
+                raise ValueError("%s 正在工作，请等它空闲或先停止后再移除" % m["name"])
+            with self.db.transaction():
+                self.db.x("DELETE FROM gc_members WHERE id = ?", (member_id,))
+                notice = self._insert_message(
+                    m["group_id"], "system", "system",
+                    "已将 %s 移出本群（历史消息保留，它自己的会话不受影响）" % m["name"])
+            self.broadcast({"type": "member_removed", "group_id": m["group_id"], "member_id": member_id, "name": m["name"]})
+            self._push_message(notice)
+            return dict(notice, ok=True, removed=m["name"])
 
     def _parse_mentions(self, group_id, body, available):
         """@已有成员名 → 该成员的会话；@agent类型[ 模型] → 新建一个成员（新会话）。
@@ -572,7 +602,7 @@ class ChatService:
             if not body and not atts:
                 raise ValueError("消息不能为空")
             available = self.get_agents()
-            if not atts and re.match(r"^/(?:new|rename|reset|stop|members|todo|help)(?:\s|$)", body, re.IGNORECASE):
+            if not atts and re.match(r"^/(?:new|rename|reset|remove|stop|members|todo|help)(?:\s|$)", body, re.IGNORECASE):
                 return self._run_slash_command(group_id, body, available)
             quoted = msg_view(self.db.one("SELECT * FROM gc_messages WHERE id = ? AND group_id = ?", (reply_to, group_id))) if reply_to else None
             with self.db.transaction():
