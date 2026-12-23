@@ -1210,14 +1210,28 @@ main::before {
   z-index: 2;
 }
 
-/* ─── 消息流（宽屏占满 + 对话区独立字号缩放 --chat-scale） ─── */
+/* ─── 消息流（宽屏占满 + 对话区独立字号缩放 --chat-scale + 渲染隔离防打字卡顿） ─── */
 #msgs {
-  flex: 1;
+  flex: 1 1 0;
+  min-height: 0;
   overflow-y: auto;
   overflow-x: hidden;
   padding: 22px 28px 24px;
+  contain: strict;
 }
-.msg, .sys { max-width: min(1180px, 100%); margin-left: auto; margin-right: auto; }
+.msg, .sys {
+  max-width: min(1180px, 100%);
+  margin-left: auto;
+  margin-right: auto;
+  content-visibility: auto;
+  contain-intrinsic-size: auto 96px;
+}
+#msgs > .msg:nth-last-child(-n+12),
+#msgs > .sys:nth-last-child(-n+12),
+#working,
+#working .msg {
+  content-visibility: visible;
+}
 
 /* 空态欢迎画廊（Script 2×2 卡片） */
 .hero {
@@ -1722,6 +1736,7 @@ main::before {
   padding: 6px 28px 20px;
   position: relative;
   background: var(--canvas-bg);
+  contain: layout style;
 }
 #composer::before {
   content: "";
@@ -2220,6 +2235,12 @@ body.compact .bubble { padding-top: 8px; padding-bottom: 8px; }
 #toast.on { opacity: 1; transform: translate(-50%, 0) scale(1); }
 [hidden] { display: none !important; }
 
+/* 非原生全屏降级时的沉浸全屏模式 */
+[data-fs-zen="1"] body { grid-template-columns: 0 minmax(0, 1fr) !important; }
+[data-fs-zen="1"] #side { display: none !important; }
+[data-fs-zen="1"] #stage { grid-template-columns: minmax(0, 1fr) !important; }
+[data-fs-zen="1"] #right { display: none !important; }
+
 @media (max-width: 1080px) {
   body { grid-template-columns: var(--side-w, 214px) minmax(0, 1fr); }
   #stage { grid-template-columns: minmax(0, 1fr) 228px; }
@@ -2292,6 +2313,7 @@ body.compact .bubble { padding-top: 8px; padding-bottom: 8px; }
     <div class="grow top-meta"><div id="gTitle">aihub</div><div id="gCwd" title="点击复制工作目录"></div></div>
     <div id="cliMembers" aria-label="群成员快捷栏"></div>
     <button class="cli-only cli-top-btn" id="cliMemBtn" title="展开/收起右侧成员面板（/panel right）">成员</button>
+    <button class="icon-btn" id="fsBtn" title="全屏显示（⌘⇧F 或 /fullscreen）" aria-label="切换全屏"><svg viewBox="0 0 24 24"><path d="M8 3H5a2 2 0 0 0-2 2v3M21 8V5a2 2 0 0 0-2-2h-3M3 16v3a2 2 0 0 0 2 2h3M16 21h3a2 2 0 0 0 2-2v-3"/></svg></button>
     <button class="icon-btn" id="pinGroup" title="置顶工作群" hidden><svg viewBox="0 0 24 24"><path d="M12 17v5M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/></svg></button>
     <button class="icon-btn" id="moreGroup" title="更多：重命名 / 隐藏 / 归档" hidden><svg viewBox="0 0 24 24" fill="currentColor" stroke="none"><circle cx="5" cy="12" r="1.7"/><circle cx="12" cy="12" r="1.7"/><circle cx="19" cy="12" r="1.7"/></svg></button>
     <button class="icon-btn" id="delGroup" title="删除群" hidden><svg viewBox="0 0 24 24"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v5M14 11v5"/></svg></button>
@@ -2626,25 +2648,36 @@ const FX = (() => {
     }
   }
 
+  let rafId = 0;
+  function stopLoop() { if (rafId) { cancelAnimationFrame(rafId); rafId = 0; } }
+  function startLoop() { if (!rafId && enabled && !reduced && !document.hidden) rafId = requestAnimationFrame(frame); }
+
   function frame() {
-    requestAnimationFrame(frame);
-    if (document.hidden || !enabled) return;
-    t += reduced ? 0 : 0.005;
+    rafId = 0;
+    if (document.hidden || !enabled || reduced) return;
+    t += 0.005;
     const p = pal(), dark = document.documentElement.dataset.theme !== 'light';
     rails.forEach(r => drawRail(r, p, dark));
+    rafId = requestAnimationFrame(frame);
   }
 
   function setMode(m) {
     enabled = m === 'subtle';
     localStorage.setItem('aihub.fx', enabled ? 'subtle' : 'off');
-    if (!enabled) rails.forEach(r => { if (r.w > 1 && r.h > 1) r.ctx.clearRect(0, 0, r.w, r.h); });
+    if (!enabled) {
+      stopLoop();
+      rails.forEach(r => { if (r.w > 1 && r.h > 1) r.ctx.clearRect(0, 0, r.w, r.h); });
+    } else {
+      startLoop();
+    }
   }
 
+  document.addEventListener('visibilitychange', () => { if (document.hidden) stopLoop(); else startLoop(); });
   const ro = new ResizeObserver(() => rails.forEach(r => r.resize()));
   rails.forEach(r => ro.observe(r.host));
   window.addEventListener('resize', () => rails.forEach(r => r.resize()));
   rails.forEach(r => r.resize());
-  frame();
+  startLoop();
   return { burstEl: () => {}, waveEl: () => {}, isActive, setMode, getMode: () => enabled ? 'subtle' : 'off', resize: () => rails.forEach(r => r.resize()) };
 })();
 
@@ -2843,9 +2876,13 @@ function setTheme(t, triggerEl) {
     FX.burstEl(triggerEl, { count: 12, speed: 2.5 });
   }
 }
+let _sendReady = null;
 function syncSendBtn() {
   const ready = !!($('input').value.trim() || S.atts.some(a => a.gid === S.gid));
-  $('send').classList.toggle('ready', ready);
+  if (ready !== _sendReady) {
+    _sendReady = ready;
+    $('send').classList.toggle('ready', ready);
+  }
 }
 function gm(gid) {
   if (!S.gmeta[gid]) S.gmeta[gid] = { running: new Map(), queued: new Set(), seedRun: 0, seedAgents: [], seedQueue: 0, lastMsgId: 0, lastCountedId: 0, unread: 0, hasError: false, hydrated: false };
@@ -3041,7 +3078,7 @@ function msgHtml(m, animate) {
   const quote = q && (stopped || !(m.kind === 'agent' && q.kind === 'user'))
     ? `<div class="quote ${stopped ? 'work-reply' : ''}" data-jump="${q.id}"><b>${stopped ? '回复 ' : ''}${esc(q.sender === 'user' ? '我' : q.sender)}${stopped ? ' #' + q.id : ''}</b>${esc(preview(q).slice(0, 160))}</div>` : '';
   const files = (m.attachments || []).map(a => a.image
-    ? `<a class="img" href="${fileUrl(m.group_id, a)}" target="_blank" title="${esc(a.name)}"><img src="${fileUrl(m.group_id, a)}" alt="${esc(a.name)}"></a>`
+    ? `<a class="img" href="${fileUrl(m.group_id, a)}" target="_blank" title="${esc(a.name)}"><img src="${fileUrl(m.group_id, a)}" alt="${esc(a.name)}" loading="lazy" decoding="async"></a>`
     : `<a class="file" href="${fileUrl(m.group_id, a)}" download="${esc(a.name)}">${CLIP}<span>${esc(a.name)}</span><small>${fmtSize(a.size)}</small></a>`).join('');
   let stoppedClock = '', stoppedBlock = '', relayBadges = '';
   if (!stopped && m.kind === 'agent') {
@@ -3645,6 +3682,11 @@ async function runLocalCliCommand(body) {
     return true;
   }
 
+  if (cmd === 'fullscreen' || cmd === 'fs') {
+    toggleFullscreen();
+    return true;
+  }
+
   if (cmd === 'zoom') {
     if (!arg) {
       appendCliOut(body, `当前对话区字号缩放：<b>${Math.round(chatScale * 100)}%</b>　快捷键：<b>⌘+</b> 放大 · <b>⌘-</b> 缩小 · <b>⌘0</b> 重置（仅放大右侧对话栏，侧栏宽度不变）`);
@@ -3666,6 +3708,7 @@ async function runLocalCliCommand(body) {
       `  <span class="co-accent">/cd</span> &lt;群名&gt;            切换工作群（支持 Tab 补全）\n` +
       `  <span class="co-accent">/perm</span> [standard|full] 切换当前群执行权限（快捷键 Shift+Tab）\n` +
       `  <span class="co-accent">/panel</span> [left|right|all|off] 切换侧栏与成员面板（快捷键 Ctrl+B）\n` +
+      `  <span class="co-accent">/fullscreen</span> (/fs)     进入或退出全屏显示（快捷键 ⌘⇧F）\n` +
       `  <span class="co-accent">/zoom</span> [120%|reset]    缩放右侧对话区字号（快捷键 ⌘+ / ⌘- / ⌘0）\n` +
       `  <span class="co-accent">/theme</span> [light|dark|cli]     切换主题\n` +
       `  <span class="co-accent">/clear</span>                清除本地命令输出并滚到底部（快捷键 Ctrl+L）\n\n` +
@@ -3700,7 +3743,33 @@ async function send() {
     $('input').value = body; setReply(reply, { autoAt: false }); S.atts = atts.concat(S.atts); renderAtts(); syncSendBtn();
   }
 }
-function autosize() { const t = $('input'); t.style.height = 'auto'; t.style.height = Math.min(t.scrollHeight, 200) + 'px'; syncSendBtn(); }
+let _autoLen = 0, _autoLines = 0, _autoH = 0;
+function autosize(force) {
+  const t = $('input'), v = t.value;
+  syncSendBtn();
+  if (!v) {
+    if (_autoH !== 0 || force) { t.style.height = ''; _autoH = 0; }
+    _autoLen = 0; _autoLines = 0;
+    return;
+  }
+  const len = v.length;
+  let lines = 1;
+  for (let i = 0; i < len; i++) if (v.charCodeAt(i) === 10) lines++;
+  const shrank = force || len < _autoLen || lines < _autoLines;
+  _autoLen = len; _autoLines = lines;
+  if (!shrank && _autoH === 0 && lines === 1 && len < 42) return;
+  if (shrank && (_autoH > 36 || force)) {
+    t.style.height = 'auto';
+    const next = Math.min(t.scrollHeight, 200);
+    t.style.height = next + 'px';
+    _autoH = next;
+    return;
+  }
+  if (t.scrollHeight > t.clientHeight + 1) {
+    const next = Math.min(t.scrollHeight, 200);
+    if (next !== _autoH) { t.style.height = next + 'px'; _autoH = next; }
+  }
+}
 
 // @ 与 / 快捷命令补全
 const SLASH_CMDS = [
@@ -3708,6 +3777,7 @@ const SLASH_CMDS = [
   { cmd: 'cd', ins: '/cd ', label: '/cd', sub: '<群名>　快速切换到指定工作群', keepOpen: true },
   { cmd: 'perm', ins: '/perm ', label: '/perm', sub: '[standard|full]　切换执行权限（Shift+Tab）', keepOpen: true },
   { cmd: 'panel', ins: '/panel ', label: '/panel', sub: '[left|right|all|off]　切换 CLI 侧栏布局（Ctrl+B）', keepOpen: true },
+  { cmd: 'fullscreen', ins: '/fullscreen', label: '/fullscreen', sub: '进入或退出全屏显示（⌘⇧F，也可输入 /fs）' },
   { cmd: 'zoom', ins: '/zoom ', label: '/zoom', sub: '[120%|+|-|reset]　仅缩放右侧对话栏字号（⌘+/⌘-/⌘0）' },
   { cmd: 'theme', ins: '/theme ', label: '/theme', sub: '<light|dark|cli>　切换界面主题', keepOpen: true },
   { cmd: 'clear', ins: '/clear', label: '/clear', sub: '清除本地终端输出并跳到底部（Ctrl+L）' },
@@ -3846,6 +3916,7 @@ function buildSlashOpts(before) {
   }
   return null;
 }
+let _popVisible = false;
 function showPop() {
   const t = $('input'), before = t.value.slice(0, t.selectionStart);
   const slash = !before.includes('\n') && before.startsWith('/') ? buildSlashOpts(before) : null;
@@ -3853,6 +3924,7 @@ function showPop() {
     S.atStart = slash.start;
     S.opts = slash.opts;
   } else {
+    if (!before.includes('@')) return hidePop();
     const m = /(^|[^A-Za-z0-9_@.])@([^\s@]*)$/.exec(before);
     if (!m) return hidePop();
     S.atStart = t.selectionStart - m[2].length - 1;
@@ -3861,10 +3933,13 @@ function showPop() {
   if (!S.opts.length) return hidePop();
   S.optIdx = Math.min(S.optIdx, S.opts.length - 1);
   $('pop').innerHTML = S.opts.map((o, i) => `<div class="opt ${i === S.optIdx ? 'on' : ''}" data-i="${i}">${o.agent ? modelIco(o.agent, 'sm', o.sub) : ''}<span>${esc(o.label)}</span><small>${esc(o.sub)}</small></div>`).join('');
-  $('pop').style.display = 'block';
+  if (!_popVisible) { $('pop').style.display = 'block'; _popVisible = true; }
   const on = $('pop').querySelector('.on'); if (on) on.scrollIntoView({ block: 'nearest' });
 }
-function hidePop() { $('pop').style.display = 'none'; S.opts = []; S.optIdx = 0; }
+function hidePop() {
+  if (_popVisible) { $('pop').style.display = 'none'; _popVisible = false; }
+  if (S.opts.length) { S.opts = []; S.optIdx = 0; }
+}
 function pick(i) {
   const o = S.opts[i], t = $('input'); if (!o) return;
   const end = t.selectionStart;
@@ -3975,13 +4050,62 @@ function setChatScale(val, quiet) {
   chatScale = next;
   document.documentElement.style.setProperty('--chat-scale', String(next));
   try { localStorage.setItem('aihub.chat_scale', String(next)); } catch (_) {}
-  if (S.gid) autosize();
+  if (S.gid) autosize(true);
   if (!quiet) toast(`对话字号 ${Math.round(next * 100)}%（⌘0 重置）`);
 }
 function stepChatScale(delta) { setChatScale(chatScale + delta); }
+
+/* ── 全屏功能（原生 Fullscreen API，不支持时平滑降级为单窗沉浸全屏）── */
+const FS_ENTER_SVG = '<svg viewBox="0 0 24 24"><path d="M8 3H5a2 2 0 0 0-2 2v3M21 8V5a2 2 0 0 0-2-2h-3M3 16v3a2 2 0 0 0 2 2h3M16 21h3a2 2 0 0 0 2-2v-3"/></svg>';
+const FS_EXIT_SVG = '<svg viewBox="0 0 24 24"><path d="M4 14h6v6M20 10h-6V4M14 10l7-7M3 21l7-7"/></svg>';
+function isFullscreen() {
+  return !!(document.fullscreenElement || document.webkitFullscreenElement || document.documentElement.dataset.fsZen === '1');
+}
+function syncFullscreenBtn() {
+  const btn = $('fsBtn'); if (!btn) return;
+  const on = isFullscreen();
+  btn.classList.toggle('on', on);
+  btn.innerHTML = on ? FS_EXIT_SVG : FS_ENTER_SVG;
+  btn.title = on ? '退出全屏（Esc 或 ⌘⇧F）' : '全屏显示（⌘⇧F 或 /fullscreen）';
+}
+async function toggleFullscreen() {
+  const root = document.documentElement;
+  if (document.fullscreenElement || document.webkitFullscreenElement) {
+    try {
+      if (document.exitFullscreen) await document.exitFullscreen();
+      else if (document.webkitExitFullscreen) document.webkitExitFullscreen();
+    } catch (_) {}
+    delete root.dataset.fsZen;
+    syncFullscreenBtn();
+    return;
+  }
+  if (root.dataset.fsZen === '1') {
+    delete root.dataset.fsZen;
+    syncFullscreenBtn();
+    toast('已退出全屏');
+    return;
+  }
+  try {
+    if (root.requestFullscreen) { await root.requestFullscreen(); syncFullscreenBtn(); return; }
+    if (root.webkitRequestFullscreen) { root.webkitRequestFullscreen(); syncFullscreenBtn(); return; }
+  } catch (_) {}
+  root.dataset.fsZen = '1';
+  syncFullscreenBtn();
+  toast('已进入沉浸全屏（⌘⇧F 或再点一次退出）');
+}
+$('fsBtn').onclick = toggleFullscreen;
+document.addEventListener('fullscreenchange', syncFullscreenBtn);
+document.addEventListener('webkitfullscreenchange', syncFullscreenBtn);
+syncFullscreenBtn();
+
 window.addEventListener('keydown', e => {
   if (!(e.metaKey || e.ctrlKey) || e.altKey) return;
   const k = e.key, c = e.code;
+  if (e.shiftKey && k.toLowerCase() === 'f') {
+    e.preventDefault(); e.stopPropagation();
+    toggleFullscreen();
+    return;
+  }
   if (k === '=' || k === '+' || c === 'Equal' || c === 'NumpadAdd') {
     e.preventDefault(); e.stopPropagation();
     stepChatScale(0.1);
