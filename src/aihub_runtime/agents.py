@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import uuid
 from contextlib import contextmanager
 
@@ -318,8 +319,19 @@ def play_sound(kind, agent_id):
         pass
 
 
+def _err_text(val, default="执行出错"):
+    if isinstance(val, dict):
+        msg = val.get("message") or val.get("error") or val.get("detail")
+        if msg:
+            return str(msg)
+        return json.dumps(val, ensure_ascii=False)
+    if isinstance(val, str) and val.strip():
+        return val.strip()
+    return default
+
+
 def handle_event(kind, ev, st, act, on_stream=None):
-    """把各 agent 的事件流归一成：session_id / texts / final / error / 进度提示 / 流式正文。"""
+    """把各 agent 的事件流归一成：session_id / texts / final / error / done / 进度提示 / 流式正文。"""
     def emit_stream(text):
         if on_stream and text is not None:
             on_stream(text)
@@ -367,7 +379,11 @@ def handle_event(kind, ev, st, act, on_stream=None):
             if st["final"]:
                 emit_stream(st["final"])
             if ev.get("is_error"):
-                st["error"] = ev.get("result") or ev.get("subtype") or "执行出错"
+                st["error"] = _err_text(ev.get("result") or ev.get("error") or ev.get("subtype"), "执行出错")
+            st["done"] = True
+        elif t == "error":
+            st["error"] = _err_text(ev.get("error") or ev.get("message"), "执行出错")
+            st["done"] = True
     elif kind == "codex":  # app-server 的通知：{"method": ..., "params": ...}
         method, p = ev.get("method"), ev.get("params") or {}
         if method == "item/agentMessage/delta":
@@ -404,12 +420,13 @@ def handle_event(kind, ev, st, act, on_stream=None):
             elif it_type == "fileChange":
                 act("🔧 修改文件")
         elif method == "error" and not p.get("willRetry"):
-            st["error"] = (p.get("error") or {}).get("message") or "执行出错"
+            st["error"] = _err_text(p.get("error") or p.get("message"), "执行出错")
+            st["done"] = True
         elif method == "turn/completed":
             turn = p.get("turn") or {}
             st["done"] = True
             if turn.get("status") == "failed":
-                st["error"] = (turn.get("error") or {}).get("message") or st["error"] or "执行失败"
+                st["error"] = _err_text(turn.get("error"), st["error"] or "执行失败")
     elif kind == "dsh":
         if t == "session":
             st["session_id"] = ev.get("sessionId")
@@ -428,10 +445,14 @@ def handle_event(kind, ev, st, act, on_stream=None):
                 emit_stream(st["final"])
             reason = ev.get("reason") or {}
             if reason.get("kind") == "error":
-                st["error"] = (reason.get("error") or {}).get("message") or "执行出错"
+                st["error"] = _err_text(reason.get("error"), "执行出错")
             elif reason.get("kind") not in (None, "completed"):
                 st["error"] = "未正常结束：%s" % reason.get("kind")
-    elif kind == "agy":  # agy --output-format stream-json：init → step_update… → result
+            st["done"] = True
+        elif t == "error":
+            st["error"] = _err_text(ev.get("error") or ev.get("message"), "执行出错")
+            st["done"] = True
+    elif kind == "agy":  # agy --output-format stream-json：init → step_update… → result / error
         ev_name = ev.get("event")
         if ev_name == "init":
             st["session_id"] = ev.get("conversation_id")
@@ -456,6 +477,12 @@ def handle_event(kind, ev, st, act, on_stream=None):
                 params = info.get("parameters") or {}
                 arg = next((v for v in params.values() if isinstance(v, str) and v), "") if isinstance(params, dict) else ""
                 act("🔧 %s  %s" % (su.get("tool_name") or info.get("name"), brief(arg)))
+            elif step == "error" or su.get("error") or su.get("state") in ("ERROR", "FAILED"):
+                st["error"] = _err_text(su.get("error") or su.get("message") or su.get("status"), "执行出错")
+                st["done"] = True
+        elif ev_name == "error":
+            st["error"] = _err_text(ev.get("error") or ev.get("message"), "执行出错")
+            st["done"] = True
         elif ev_name == "result":
             res = ev.get("result") or {}
             st["session_id"] = st["session_id"] or res.get("conversation_id") or None
@@ -465,14 +492,15 @@ def handle_event(kind, ev, st, act, on_stream=None):
             denied = "、".join(d.get("display_name") or d.get("action") or "?"
                               for d in res.get("denied_actions") or [] if isinstance(d, dict))
             if res.get("status") != "SUCCESS":
-                st["error"] = res.get("error") or "未正常结束：%s" % res.get("status")
+                st["error"] = _err_text(res.get("error"), "未正常结束：%s" % res.get("status"))
             elif denied and not st["final"].strip():
                 st["error"] = ("需要「%s」权限的操作在无界面模式下没人能批准，被自动拒绝，这一轮提前结束了。"
                                "可以把群权限改为「完全」后重试。" % denied)
+            st["done"] = True
 
 
-def drive_codex(proc, member, group, prompt, st, act, save_session, on_stream=None):
-    """用 app-server 的 JSON-RPC（每行一个 JSON）建/续会话并跑一轮，直到 turn/completed。"""
+def drive_codex(proc, member, group, prompt, st, act, save_session, on_stream=None, on_activity=None):
+    """用 app-server 的 JSON-RPC（每行一个 JSON）建/续会话并跑一轮，直到 turn/completed 或致命错误。"""
     counter = [0]
 
     def send(method, params=None, rid=None):
@@ -486,7 +514,9 @@ def drive_codex(proc, member, group, prompt, st, act, save_session, on_stream=No
 
     def pump(until_id=None):
         """处理服务端消息；等到指定请求的响应就返回其 result，或一轮结束时返回。"""
-        for raw in proc.stdout:
+        for raw in iter(proc.stdout.readline, b""):
+            if on_activity:
+                on_activity()
             try:
                 d = json.loads(raw.decode("utf-8", "replace"))
             except ValueError:
@@ -502,8 +532,11 @@ def drive_codex(proc, member, group, prompt, st, act, save_session, on_stream=No
                 proc.stdin.flush()
             elif "method" in d:
                 handle_event("codex", d, st, act, on_stream)
-                if st.get("done") and until_id is None:
-                    return None
+                if st.get("done"):
+                    if until_id is None:
+                        return None
+                    if st.get("error"):
+                        raise RuntimeError(st["error"])
             elif d.get("id") == until_id and until_id is not None:
                 if d.get("error"):
                     raise RuntimeError((d["error"] or {}).get("message") or "Codex 拒绝了请求")
@@ -578,6 +611,61 @@ def run_quiet(cmd, timeout, stdin_text=None, cwd=None):
     return p.returncode, out.decode("utf-8", "replace").strip(), err.decode("utf-8", "replace").strip()
 
 
+DEFAULT_IDLE_TIMEOUT = 600  # 10 分钟无任何 stdout 事件即判定卡死（可用 AIHUB_IDLE_TIMEOUT 覆盖，0 为关闭）
+EXIT_GRACE_TIMEOUT = 5      # 收到结束/报错事件后最多等 5 秒优雅退出，超时强杀进程组
+
+
+def resolve_idle_timeout(idle_timeout=None):
+    if idle_timeout is not None:
+        return max(0.0, float(idle_timeout))
+    raw = os.environ.get("AIHUB_IDLE_TIMEOUT")
+    if raw is not None and raw.strip():
+        try:
+            return max(0.0, float(raw.strip()))
+        except ValueError:
+            pass
+    return float(DEFAULT_IDLE_TIMEOUT)
+
+
+class IdleWatchdog:
+    """Monitor stdout inactivity for a running agent turn; trigger callback if silent too long."""
+    def __init__(self, timeout, on_timeout):
+        self.timeout = float(timeout) if timeout else 0.0
+        self.on_timeout = on_timeout
+        self.timed_out = threading.Event()
+        self._stop = threading.Event()
+        self._lock = threading.Lock()
+        self._last = time.monotonic()
+        self._thread = None
+
+    def touch(self):
+        with self._lock:
+            self._last = time.monotonic()
+
+    def start(self):
+        if self.timeout <= 0:
+            return self
+        self._thread = threading.Thread(target=self._run, daemon=True)
+        self._thread.start()
+        return self
+
+    def _run(self):
+        while not self._stop.is_set():
+            with self._lock:
+                remaining = self.timeout - (time.monotonic() - self._last)
+            if remaining <= 0:
+                if not self._stop.is_set():
+                    self.timed_out.set()
+                    self.on_timeout()
+                return
+            self._stop.wait(timeout=min(remaining, 1.0))
+
+    def stop(self):
+        self._stop.set()
+        if self._thread and self._thread.is_alive() and self._thread is not threading.current_thread():
+            self._thread.join(timeout=2)
+
+
 class TurnCancellation:
     """Remember a stop even when it arrives before the process is attached."""
     def __init__(self):
@@ -598,13 +686,13 @@ class TurnCancellation:
             with self._lock:
                 self._process = None
 
-    def terminate(self):
+    def terminate(self, *, force_tree=False):
         with self._lock:
             process = self._process
             if process is None:
                 return
             if WINDOWS:
-                if process.poll() is None:
+                if process.poll() is None or force_tree:
                     kill_tree(process)
                     if process.poll() is None:
                         process.kill()
@@ -615,44 +703,69 @@ class TurnCancellation:
                     process.wait(timeout=2)
                 except subprocess.TimeoutExpired:
                     pass
-            elif not self.cancelled.is_set():
+            elif not self.cancelled.is_set() and not force_tree:
                 return
             # Stop descendants that still hold the process group's pipes.
             kill_tree(process, force=True)
 
 
-def run_turn(agent, member, group, prompt, act, save_session, cancellation, on_stream=None):
+def _format_timeout_span(seconds):
+    if seconds >= 60 and abs(seconds - round(seconds / 60.0) * 60) < 1:
+        return "%d 分钟" % int(round(seconds / 60.0))
+    return "%g 秒" % round(seconds, 1)
+
+
+def run_turn(agent, member, group, prompt, act, save_session, cancellation, on_stream=None, idle_timeout=None):
     if cancellation.cancelled.is_set():
         return "", ""
     kind = agent["id"]
-    st = {"texts": [], "final": None, "error": None, "session_id": None, "stream": ""}
+    st = {"texts": [], "final": None, "error": None, "session_id": None, "stream": "", "done": False, "timed_out": False}
     cmd = build_command(agent, member, group)
+    limit = resolve_idle_timeout(idle_timeout)
 
     def persist():
         save_session(st["session_id"])
+
+    def on_idle_timeout():
+        if cancellation.cancelled.is_set() or st.get("done"):
+            return
+        st["timed_out"] = True
+        st["error"] = st["error"] or (
+            "已超过 %s 无任何输出活动（可能是上游 API 断开/EOF 后进程未退出，或子进程卡死），aihub 已自动终止本轮任务"
+            % _format_timeout_span(limit)
+        )
+        cancellation.terminate(force_tree=True)
+
+    watchdog = IdleWatchdog(limit, on_idle_timeout)
 
     with tempfile.TemporaryFile() as errf, subprocess.Popen(
         cmd, cwd=group["cwd"], env=child_env(), stdin=subprocess.PIPE,
         stdout=subprocess.PIPE, stderr=errf, **NEW_GROUP
     ) as process, cancellation.track(process):
+        watchdog.start()
         try:
             if kind == "codex":
                 try:
-                    drive_codex(process, member, group, prompt, st, act, persist, on_stream)
+                    drive_codex(process, member, group, prompt, st, act, persist, on_stream, on_activity=watchdog.touch)
                 except (OSError, EOFError) as exc:
                     st["error"] = st["error"] or "与 Codex app-server 的连接中断：%s" % exc
                 except RuntimeError as exc:
-                    st["error"] = str(exc)
+                    st["error"] = st["error"] or str(exc)
                 finally:
+                    watchdog.stop()
                     try:
                         process.stdin.close()
                     except OSError:
                         pass
+                wait_limit = EXIT_GRACE_TIMEOUT if (st.get("timed_out") or st.get("error")) else 15
                 try:
-                    rc = process.wait(timeout=15)
+                    rc = process.wait(timeout=wait_limit)
                 except subprocess.TimeoutExpired:
-                    cancellation.terminate()
-                    rc = process.wait()
+                    cancellation.terminate(force_tree=True)
+                    try:
+                        rc = process.wait(timeout=5)
+                    except subprocess.TimeoutExpired:
+                        rc = -1
                 if st.get("done") and not st["error"]:
                     rc = 0
             else:
@@ -662,7 +775,8 @@ def run_turn(agent, member, group, prompt, act, save_session, cancellation, on_s
                     process.stdin.close()
                 except OSError:
                     pass
-                for raw in process.stdout:
+                for raw in iter(process.stdout.readline, b""):
+                    watchdog.touch()
                     try:
                         event = json.loads(raw.decode("utf-8", "replace"))
                     except ValueError:
@@ -670,11 +784,24 @@ def run_turn(agent, member, group, prompt, act, save_session, cancellation, on_s
                     if isinstance(event, dict):
                         handle_event(kind, event, st, act, on_stream)
                         persist()
-                rc = process.wait()
+                        if st.get("done"):
+                            break
+                watchdog.stop()
+                try:
+                    rc = process.wait(timeout=EXIT_GRACE_TIMEOUT)
+                except subprocess.TimeoutExpired:
+                    cancellation.terminate(force_tree=True)
+                    try:
+                        rc = process.wait(timeout=5)
+                    except subprocess.TimeoutExpired:
+                        rc = -1
+                if st.get("done") and not st["error"]:
+                    rc = 0
             errf.seek(0)
             stderr = errf.read().decode("utf-8", "replace").strip()
         finally:
-            cancellation.terminate()
+            watchdog.stop()
+            cancellation.terminate(force_tree=bool(st.get("done") or st.get("timed_out")))
 
     if cancellation.cancelled.is_set():
         return "", ""

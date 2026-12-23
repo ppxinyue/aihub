@@ -188,3 +188,118 @@ for line in sys.stdin:
         agents.handle_event("agy", {"event": "step_update", "step_update": {"step_type": "agent_response", "step_index": 1, "text_delta": "BC"}}, st3, acts3.append, chunks3.append)
         self.assertEqual(chunks3, ["A", "ABC"])
         self.assertEqual(acts3, ["正在回复…"])
+
+    def test_terminal_error_and_result_events_terminate_lingering_agents(self):
+        # agy emits error event then hangs (does not exit or close stdout)
+        agy_err_code = (
+            "import json, sys, time\n"
+            "sys.stdin.buffer.readline()\n"
+            "print(json.dumps({'event':'init','conversation_id':'agy-conv-1'}), flush=True)\n"
+            "print(json.dumps({'event':'error','error':{'message':'request failed: EOF'}}), flush=True)\n"
+            "time.sleep(60)\n"
+        )
+        # claude emits result then lingers without exiting
+        claude_done_code = (
+            "import json, sys, time\n"
+            "sys.stdin.buffer.read()\n"
+            "print(json.dumps({'type':'result','result':'all good','is_error':False}), flush=True)\n"
+            "time.sleep(60)\n"
+        )
+        # dsh emits error then lingers
+        dsh_err_code = (
+            "import json, sys, time\n"
+            "sys.stdin.buffer.read()\n"
+            "print(json.dumps({'type':'error','message':'gateway EOF'}), flush=True)\n"
+            "time.sleep(60)\n"
+        )
+        group = {"cwd": str(self.home), "name": "test", "perm": "standard"}
+        with patch.object(agents, "EXIT_GRACE_TIMEOUT", 0.2), patch.object(agents, "play_sound"):
+            saved = []
+            with patch.object(agents, "build_command", return_value=[sys.executable, "-c", agy_err_code]):
+                text, err = agents.run_turn(
+                    {"id": "agy"}, {"name": "agy-1", "model": None, "session_id": None}, group,
+                    "hi", lambda _: None, saved.append, agents.TurnCancellation(), idle_timeout=5
+                )
+            self.assertEqual(text, "")
+            self.assertIn("EOF", err)
+            self.assertIn("agy-conv-1", saved)
+
+            with patch.object(agents, "build_command", return_value=[sys.executable, "-c", claude_done_code]):
+                text, err = agents.run_turn(
+                    {"id": "claude"}, {"name": "claude-1", "model": None, "session_id": None}, group,
+                    "hi", lambda _: None, lambda _: None, agents.TurnCancellation(), idle_timeout=5
+                )
+            self.assertEqual((text, err), ("all good", ""))
+
+            with patch.object(agents, "build_command", return_value=[sys.executable, "-c", dsh_err_code]):
+                text, err = agents.run_turn(
+                    {"id": "dsh"}, {"name": "dsh-1", "model": None, "session_id": None}, group,
+                    "hi", lambda _: None, lambda _: None, agents.TurnCancellation(), idle_timeout=5
+                )
+            self.assertEqual(text, "")
+            self.assertIn("gateway EOF", err)
+
+    def test_idle_watchdog_terminates_silent_hang_and_preserves_partial_text(self):
+        # Simulates agy hitting API EOF internally without emitting any closing event on stdout
+        code = (
+            "import json, sys, time\n"
+            "sys.stdin.buffer.readline()\n"
+            "print(json.dumps({'event':'init','conversation_id':'agy-hang-1'}), flush=True)\n"
+            "print(json.dumps({'event':'step_update','step_update':{'step_type':'agent_response','step_index':1,'text_delta':'partial work'}}), flush=True)\n"
+            "time.sleep(60)\n"
+        )
+        group = {"cwd": str(self.home), "name": "test", "perm": "standard"}
+        cancel = agents.TurnCancellation()
+        with patch.object(agents, "EXIT_GRACE_TIMEOUT", 0.2), patch.object(agents, "play_sound"):
+            with patch.object(agents, "build_command", return_value=[sys.executable, "-c", code]):
+                text, err = agents.run_turn(
+                    {"id": "agy"}, {"name": "agy-1", "model": None, "session_id": None}, group,
+                    "hi", lambda _: None, lambda _: None, cancel, idle_timeout=0.35
+                )
+        self.assertFalse(cancel.cancelled.is_set())
+        self.assertEqual(text, "partial work")
+        self.assertIn("无任何输出活动", err)
+
+    def test_idle_watchdog_does_not_kill_active_streaming_turn(self):
+        # Emits events every 0.1s for 0.45s (> idle_timeout=0.25s total wall time) -> must succeed!
+        code = (
+            "import json, sys, time\n"
+            "sys.stdin.buffer.read()\n"
+            "for i in range(4):\n"
+            "    print(json.dumps({'type':'thinking'}), flush=True)\n"
+            "    time.sleep(0.1)\n"
+            "print(json.dumps({'type':'final','text':'done','reason':{'kind':'completed'}}), flush=True)\n"
+        )
+        group = {"cwd": str(self.home), "name": "test", "perm": "standard"}
+        with patch.object(agents, "play_sound"):
+            with patch.object(agents, "build_command", return_value=[sys.executable, "-c", code]):
+                text, err = agents.run_turn(
+                    {"id": "dsh"}, {"name": "dsh-1", "model": None, "session_id": None}, group,
+                    "hi", lambda _: None, lambda _: None, agents.TurnCancellation(), idle_timeout=0.28
+                )
+        self.assertEqual((text, err), ("done", ""))
+
+    def test_codex_non_retryable_error_without_turn_completed_exits_promptly(self):
+        code = '''
+import json, sys, time
+for line in sys.stdin:
+    req = json.loads(line)
+    m = req["method"]
+    if m == "initialized":
+        continue
+    res = {"thread": {"id": "s-err"}} if m == "thread/start" else {}
+    print(json.dumps({"id": req["id"], "result": res}), flush=True)
+    if m == "turn/start":
+        print(json.dumps({"method": "error", "params": {"willRetry": False, "error": {"message": "upstream EOF"}}}), flush=True)
+        time.sleep(60)
+'''
+        member = {"name": "codex-1", "model": None, "session_id": None}
+        group = {"cwd": str(self.home), "name": "test", "perm": "standard"}
+        with patch.object(agents, "EXIT_GRACE_TIMEOUT", 0.2), patch.object(agents, "play_sound"):
+            with patch.object(agents, "build_command", return_value=[sys.executable, "-c", code]):
+                text, err = agents.run_turn(
+                    {"id": "codex"}, member, group, "question", lambda _: None,
+                    lambda sid: member.update(session_id=sid), agents.TurnCancellation(), idle_timeout=5
+                )
+        self.assertEqual(text, "")
+        self.assertIn("upstream EOF", err)
