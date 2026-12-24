@@ -1240,8 +1240,7 @@ main::before {
 }
 #msgs > .msg:nth-last-child(-n+12),
 #msgs > .sys:nth-last-child(-n+12),
-#working,
-#working .msg {
+#msgs > .msg.working {
   content-visibility: visible;
 }
 
@@ -3138,44 +3137,76 @@ function renderMessages() {
     $('msgs').innerHTML = `<div class="hero"><h1>Welcome to aihub</h1><p>把这台电脑上的多模型 Agent 汇聚于同一个简洁空间</p><button class="btn" data-new="1">${PLUS}新建工作群</button></div>`;
     return;
   }
-  $('msgs').innerHTML = (S.messages.length ? S.messages.map(m => msgHtml(m, false)).join('') : `<div class="hero"><h1>${esc(S.group.name)}</h1><p>选择一位模型 Agent，或直接输入 @ 开始对话</p>
-    <div class="cards">${S.agents.map(a => `<div class="card ${a.id}" data-pick="${a.id}">${modelIco(a.id, 'lg', a.default)}<div><b>@${esc(a.id)}</b><small>${esc(defName(a))} · ${a.models.length} 个模型</small></div><span class="icon-btn">${PLUS}</span></div>`).join('')}</div></div>`)
-    + '<div id="working"></div>';
+  $('msgs').innerHTML = S.messages.length ? S.messages.map(m => msgHtml(m, false)).join('') : `<div class="hero"><h1>${esc(S.group.name)}</h1><p>选择一位模型 Agent，或直接输入 @ 开始对话</p>
+    <div class="cards">${S.agents.map(a => `<div class="card ${a.id}" data-pick="${a.id}">${modelIco(a.id, 'lg', a.default)}<div><b>@${esc(a.id)}</b><small>${esc(defName(a))} · ${a.models.length} 个模型</small></div><span class="icon-btn">${PLUS}</span></div>`).join('')}</div></div>`;
   renderWorking(); applyMsgFold(); toBottom();
 }
-function renderWorking() {
-  const el = $('working'); if (!el) return;
-  const stick = nearBottom();
-  const running = S.members.filter(m => m.state === 'running');
-  const activeIds = new Set(running.map(m => m.id));
-  for (const id of [...WORK_TRACE_OPEN]) if (!activeIds.has(id)) WORK_TRACE_OPEN.delete(id);
-  el.innerHTML = running.map(m => {
-    const brand = brandOf(m.agent, m.model) || m.agent;
-    const q = m.trigger_id && S.messages.find(x => x.id === m.trigger_id);
-    const replyBar = q
-      ? `<div class="quote work-reply" data-jump="${q.id}"><b>回复 ${esc(q.sender === 'user' ? '我' : q.sender)} #${q.id}</b>${esc(preview(q).slice(0, 140))}</div>`
-      : (m.trigger_id ? `<div class="quote work-reply" data-jump="${m.trigger_id}"><b>回复消息 #${m.trigger_id}</b></div>` : '');
-    const startClock = m.started_ts
-      ? `<span class="work-clock" title="开始于 ${esc(m.started_at || '')}">${esc((m.started_at || '').slice(11, 19))} 开始 · <b data-since="${m.started_ts}">${fmtElapsed(m.started_ts)}</b></span>`
-      : '';
-    const trace = Array.isArray(m.trace) ? m.trace : [];
-    const total = Math.max(trace.length, Number(m.trace_total) || 0);
-    const open = WORK_TRACE_OPEN.has(m.id);
-    const traceBtn = trace.length > 1
-      ? `<button type="button" class="work-trace-btn" data-trace-toggle="${m.id}">${open ? '收起过程 ▴' : `过程 ${total} 步 ▾`}</button>`
-      : '';
-    const trimmed = total > trace.length ? `<div class="wt-row"><span class="wt-t">…</span><span class="wt-s">更早的 ${total - trace.length} 步已折叠，仅保留最近 ${trace.length} 步</span></div>` : '';
-    const traceList = open && trace.length > 1
-      ? `<div class="work-trace">${trimmed}${trace.map(s => `<div class="wt-row"><span class="wt-t">${esc(s.t || '')}</span><span class="wt-s">${esc(s.text || '')}</span></div>`).join('')}</div>`
-      : '';
-    const stream = m.stream_text
-      ? `<div class="body work-stream">${md(m.stream_text)}<span class="stream-caret" aria-hidden="true"></span></div>`
-      : '';
-    return `<div class="msg working ${brand}" data-mid="${m.id}">
+function workingHtml(m) {
+  const brand = brandOf(m.agent, m.model) || m.agent;
+  const q = m.trigger_id && S.messages.find(x => x.id === m.trigger_id);
+  const replyBar = q
+    ? `<div class="quote work-reply" data-jump="${q.id}"><b>回复 ${esc(q.sender === 'user' ? '我' : q.sender)} #${q.id}</b>${esc(preview(q).slice(0, 140))}</div>`
+    : (m.trigger_id ? `<div class="quote work-reply" data-jump="${m.trigger_id}"><b>回复消息 #${m.trigger_id}</b></div>` : '');
+  const startClock = m.started_ts
+    ? `<span class="work-clock" title="开始于 ${esc(m.started_at || '')}">${esc((m.started_at || '').slice(11, 19))} 开始 · <b data-since="${m.started_ts}">${fmtElapsed(m.started_ts)}</b></span>`
+    : '';
+  const trace = Array.isArray(m.trace) ? m.trace : [];
+  const total = Math.max(trace.length, Number(m.trace_total) || 0);
+  const open = WORK_TRACE_OPEN.has(m.id);
+  const traceBtn = trace.length > 1
+    ? `<button type="button" class="work-trace-btn" data-trace-toggle="${m.id}">${open ? '收起过程 ▴' : `过程 ${total} 步 ▾`}</button>`
+    : '';
+  const trimmed = total > trace.length ? `<div class="wt-row"><span class="wt-t">…</span><span class="wt-s">更早的 ${total - trace.length} 步已折叠，仅保留最近 ${trace.length} 步</span></div>` : '';
+  const traceList = open && trace.length > 1
+    ? `<div class="work-trace">${trimmed}${trace.map(s => `<div class="wt-row"><span class="wt-t">${esc(s.t || '')}</span><span class="wt-s">${esc(s.text || '')}</span></div>`).join('')}</div>`
+    : '';
+  const stream = m.stream_text
+    ? `<div class="body work-stream">${md(m.stream_text)}<span class="stream-caret" aria-hidden="true"></span></div>`
+    : '';
+  return `<div class="msg working ${brand}" data-mid="${m.id}" data-started="${esc(m.started_ts || '')}" data-trig="${esc(m.trigger_id || '')}">
     <div class="av ${brand}">${brandSvg(m.agent, m.model, m.name.slice(0, 2).toUpperCase())}</div>
     <div class="col"><div class="meta"><b>${esc(m.name)}</b><span class="model-tag">${esc(modelName(m))}</span>${startClock}<span class="acts"><button data-stop="${m.id}">停止</button></span></div>
     <div class="bubble">${replyBar}<div class="work-bar"><span class="orbit" aria-hidden="true"><i></i><i></i><i></i></span><span class="act-text">${esc(m.activity || '思考中…')}</span>${traceBtn}</div>${traceList}${stream}</div></div></div>`;
-  }).join('');
+}
+function findWorkingAnchor(m) {
+  const trig = Number(m.trigger_id) || 0;
+  const startedAt = m.started_at || '';
+  for (const msg of S.messages) {
+    if (trig && msg.id <= trig) continue;
+    if (startedAt ? (msg.created_at || '') > startedAt : msg.id > trig) {
+      const node = $('m' + msg.id);
+      if (node && node.parentNode === $('msgs')) return node;
+    }
+  }
+  return null;
+}
+function renderWorking() {
+  const box = $('msgs');
+  if (!box || !S.group) return;
+  const stick = nearBottom();
+  const running = S.members
+    .filter(m => m.state === 'running')
+    .sort((a, b) => (a.started_ts || 0) - (b.started_ts || 0) || a.id - b.id);
+  const activeIds = new Set(running.map(m => m.id));
+  for (const id of [...WORK_TRACE_OPEN]) if (!activeIds.has(id)) WORK_TRACE_OPEN.delete(id);
+  for (const old of [...box.querySelectorAll(':scope > .msg.working')]) {
+    if (!activeIds.has(+old.dataset.mid)) old.remove();
+  }
+  for (const m of running) {
+    const existing = box.querySelector(`:scope > .msg.working[data-mid="${m.id}"]`);
+    const startedKey = String(m.started_ts || ''), trigKey = String(m.trigger_id || '');
+    const tmp = document.createElement('div');
+    tmp.innerHTML = workingHtml(m);
+    const nextNode = tmp.firstElementChild;
+    if (existing && existing.dataset.started === startedKey && existing.dataset.trig === trigKey) {
+      existing.replaceWith(nextNode);
+    } else {
+      if (existing) existing.remove();
+      const anchor = findWorkingAnchor(m);
+      if (anchor) box.insertBefore(nextNode, anchor);
+      else box.appendChild(nextNode);
+    }
+  }
   syncWorkClockTimer();
   if (stick) toBottom();
 }
@@ -3379,7 +3410,7 @@ function onEvent(e) {
     const first = !S.messages.length, stick = nearBottom() || e.message.kind === 'user';
     S.messages.push(e.message);
     if (first) return renderMessages();
-    $('working').insertAdjacentHTML('beforebegin', msgHtml(e.message, true));
+    $('msgs').insertAdjacentHTML('beforeend', msgHtml(e.message, true));
     applyMsgFold();
     if (stick) toBottom();
   }
@@ -3604,9 +3635,7 @@ function appendCliOut(cmdText, bodyHtml) {
   const div = document.createElement('div');
   div.className = 'cli-out';
   div.innerHTML = `${cmdText ? `<div class="cli-out-cmd">${esc(cmdText)}</div>` : ''}<div class="cli-out-body">${bodyHtml}</div>`;
-  const w = $('working');
-  if (w && w.parentNode === msgs) msgs.insertBefore(div, w);
-  else msgs.appendChild(div);
+  msgs.appendChild(div);
   toBottom();
 }
 function clearCliOut() {
