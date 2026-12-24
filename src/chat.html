@@ -213,12 +213,12 @@
   --ink: #e6e8ee;
   --ink-inv: #1b202b;
 
-  --claude: #df9c82;
-  --claude-bg: rgba(223, 156, 130, 0.14);
-  --codex: #73c991;
-  --codex-bg: rgba(115, 201, 145, 0.14);
-  --dsh: #89b4fa;
-  --dsh-bg: rgba(137, 180, 250, 0.14);
+  --claude: #e89f76;
+  --claude-bg: rgba(232, 159, 118, 0.14);
+  --codex: #6ee0a4;
+  --codex-bg: rgba(110, 224, 164, 0.14);
+  --dsh: #64c2ff;
+  --dsh-bg: rgba(100, 194, 255, 0.14);
   --agy: #b6b8f7;
   --agy-bg: rgba(182, 184, 247, 0.15);
 
@@ -416,7 +416,7 @@
   gap: 8px;
   min-height: 20px;
 }
-[data-theme="cli"] .msg:not(.user) .meta b { font-size: calc(13px * var(--chat-scale, 1)); color: #ffffff; font-weight: 620; }
+[data-theme="cli"] .msg:not(.user) .meta b { font-size: calc(13px * var(--chat-scale, 1)); color: var(--ag, #ffffff); font-weight: 640; }
 [data-theme="cli"] .msg:not(.user) .meta b::before {
   content: "● ";
   color: var(--ag, #e6e8ee);
@@ -458,18 +458,24 @@
 }
 [data-theme="cli"] .acts button:hover { background: var(--soft); color: var(--text); }
 [data-theme="cli"] .foldbtn { margin-left: 18px; font-size: 12px; color: var(--muted); }
-[data-theme="cli"] .foldbtn:hover { color: var(--prism); }
+[data-theme="cli"] .foldbtn:hover { color: var(--ag, var(--prism)); }
 [data-theme="cli"] .msg.user .foldbtn { margin-left: 0; }
 [data-theme="cli"] .msg.flash .bubble { background: rgba(152, 168, 248, 0.14); box-shadow: none; border: 0; }
 
-/* CLI 正文 / Markdown / 表格 / 代码块：原汁原味 Claude Code 柔和配色（支持对话区独立缩放） */
+/* CLI 正文 / Markdown / 表格 / 代码块：按各家模型色区分（agy 保持淡紫蓝、codex 绿、claude 橙、dsh 天蓝） */
 [data-theme="cli"] .body { font-size: calc(13.5px * var(--chat-scale, 1)); line-height: 1.68; color: var(--text); }
+[data-theme="cli"] .msg.claude .body,
+[data-theme="cli"] .msg.codex .body,
+[data-theme="cli"] .msg.dsh .body { color: color-mix(in srgb, var(--ag) 11%, #e6e8ee); }
 [data-theme="cli"] .body strong, [data-theme="cli"] .body b { color: #ffffff; font-weight: 650; }
+[data-theme="cli"] .msg.claude .body strong, [data-theme="cli"] .msg.claude .body b,
+[data-theme="cli"] .msg.codex .body strong, [data-theme="cli"] .msg.codex .body b,
+[data-theme="cli"] .msg.dsh .body strong, [data-theme="cli"] .msg.dsh .body b { color: color-mix(in srgb, var(--ag) 20%, #ffffff); }
 [data-theme="cli"] .body code {
   border-radius: 2px;
   background: transparent;
   border: 0;
-  color: #b6b8f7;
+  color: var(--ag, #b6b8f7);
   padding: 0 2px;
   font-size: calc(13px * var(--chat-scale, 1));
 }
@@ -480,14 +486,20 @@
 [data-theme="cli"] .md-h1 { font-size: calc(15.5px * var(--chat-scale, 1)); color: #ffffff; border-bottom: 1px dashed var(--line-strong); padding-bottom: 3px; }
 [data-theme="cli"] .md-h2 { font-size: calc(14.5px * var(--chat-scale, 1)); color: #ffffff; }
 [data-theme="cli"] .md-h3 { font-size: calc(13.5px * var(--chat-scale, 1)); color: var(--text); }
+[data-theme="cli"] .msg.claude .md-h,
+[data-theme="cli"] .msg.codex .md-h,
+[data-theme="cli"] .msg.dsh .md-h { color: color-mix(in srgb, var(--ag) 34%, #ffffff); }
 [data-theme="cli"] .md-hr { background: none; border-top: 1px dashed var(--line-strong); height: 0; }
-[data-theme="cli"] .md-bq { border-left: 2px solid var(--line-strong); color: var(--muted); padding: 1px 0 1px 10px; }
+[data-theme="cli"] .md-bq { border-left: 2px solid color-mix(in srgb, var(--ag, var(--line-strong)) 55%, var(--line-strong)); color: var(--muted); padding: 1px 0 1px 10px; }
 [data-theme="cli"] .md-table-wrap { border-radius: 3px; border-color: var(--line); background: #1c212c; }
 [data-theme="cli"] .md-table thead th { background: #262c3a; font-size: calc(12.5px * var(--chat-scale, 1)); padding: 5px 10px; color: #ffffff; }
 [data-theme="cli"] .md-table td { font-size: calc(12.5px * var(--chat-scale, 1)); padding: 5px 10px; }
-[data-theme="cli"] .file-ref { border-radius: 2px; background: transparent; border: 0; color: #b6b8f7; padding: 0 1px; }
-[data-theme="cli"] .file-ref:hover { text-decoration: underline; background: transparent; color: #d0d2ff; }
-[data-theme="cli"] .at { border-radius: 2px; color: #b6b8f7; background: transparent; padding: 0; font-weight: 600; }
+[data-theme="cli"] .md-link { color: var(--ag, #b6b8f7); border-bottom-color: color-mix(in srgb, var(--ag, #b6b8f7) 42%, transparent); }
+[data-theme="cli"] .md-link:hover { border-bottom-color: var(--ag, #b6b8f7); }
+[data-theme="cli"] .file-ref { border-radius: 2px; background: transparent; border: 0; color: var(--ag, #b6b8f7); padding: 0 1px; }
+[data-theme="cli"] .file-ref:hover { text-decoration: underline; background: transparent; color: color-mix(in srgb, var(--ag, #b6b8f7) 72%, #ffffff); }
+[data-theme="cli"] .at { border-radius: 2px; color: var(--ag, #b6b8f7); background: transparent; padding: 0; font-weight: 600; }
+[data-theme="cli"] .msg.user .at { color: #b6b8f7; }
 [data-theme="cli"] .quote { border-left: 0; color: var(--muted); font-size: calc(12px * var(--chat-scale, 1)); padding: 0; margin-bottom: 4px; }
 [data-theme="cli"] .quote::before { content: "⎿ "; color: var(--faint); }
 [data-theme="cli"] .quote b { color: var(--text-2); }
@@ -528,7 +540,7 @@
   height: 1.05em;
   border-radius: 1px;
   vertical-align: -2px;
-  background: #9aa2b4;
+  background: var(--ag, #9aa2b4);
 }
 [data-theme="cli"] .orbit i { border-radius: 1px; box-shadow: none; }
 
@@ -2561,9 +2573,14 @@ function brandOf(agent, model) {
   const m = String(model || '').toLowerCase();
   if (/claude|anthropic|sonnet|opus|haiku/.test(m)) return 'claude';
   if (/gpt|openai|codex|o1|o3|o4/.test(m)) return 'codex';
-  if (/gemini|gemma/.test(m)) return 'agy';
-  if (/deepseek/.test(m)) return 'dsh';
+  if (/gemini|gemma|agy/.test(m)) return 'agy';
+  if (/deepseek|dsh/.test(m)) return 'dsh';
   if (BRAND_SVG[agent]) return agent;
+  const a = String(agent || '').toLowerCase();
+  if (/^claude/.test(a)) return 'claude';
+  if (/^codex|^gpt/.test(a)) return 'codex';
+  if (/^dsh|^deepseek/.test(a)) return 'dsh';
+  if (/^agy|^gemini/.test(a)) return 'agy';
   return '';
 }
 function brandSvg(agent, model, fallback) {
@@ -2581,7 +2598,7 @@ const FX = (() => {
   const PAL = {
     light: { claude: [217, 119, 87], codex: [16, 163, 127], dsh: [77, 107, 254], agy: [124, 58, 237], base: [148, 163, 184], cyan: [56, 189, 248], prism: [139, 92, 246], accent: [37, 99, 235] },
     dark:  { claude: [238, 150, 118], codex: [52, 211, 153], dsh: [123, 150, 255], agy: [177, 151, 252], base: [139, 149, 168], cyan: [56, 189, 248], prism: [167, 139, 250], accent: [96, 165, 250] },
-    cli:   { claude: [223, 156, 130], codex: [115, 201, 145], dsh: [137, 180, 250], agy: [182, 184, 247], base: [143, 150, 166], cyan: [137, 180, 250], prism: [182, 184, 247], accent: [152, 168, 248] }
+    cli:   { claude: [232, 159, 118], codex: [110, 224, 164], dsh: [100, 194, 255], agy: [182, 184, 247], base: [143, 150, 166], cyan: [100, 194, 255], prism: [182, 184, 247], accent: [152, 168, 248] }
   };
 
   let enabled = localStorage.getItem('aihub.fx') === 'subtle';
@@ -3071,7 +3088,7 @@ function msgHtml(m, animate) {
     return `<div class="sys ${/出错|失败/.test(m.body) ? 'err' : ''}" id="m${m.id}"><span>${esc(m.body)}${reedit}</span></div>`;
   }
   const mem = memberOf(m.sender), mine = m.kind === 'user';
-  const brand = mem ? (brandOf(mem.agent, mem.model) || mem.agent) : '';
+  const brand = mem ? (brandOf(mem.agent, mem.model) || mem.agent) : (mine ? '' : brandOf(m.sender, m.sender));
   const meta = m.meta && typeof m.meta === 'object' ? m.meta : {};
   const stopped = !!meta.stopped;
   const q = m.reply_to && S.messages.find(x => x.id === m.reply_to);
