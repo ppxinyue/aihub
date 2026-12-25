@@ -14,7 +14,9 @@ MAX_STREAM_CHARS = 60000
 MAX_TRACE_ITEMS = 500
 STREAM_PUSH_INTERVAL = 0.12
 DEAD_SESSION_RE = re.compile(
-    r"(?:start a new conversation|encrypted reasoning items|upstream account bound to this conversation|"
+    r"(?:start a new conversation|encrypted (?:reasoning items|history)|"
+    r"requires its original account|(?:the\s+)?binding is missing|"
+    r"upstream account bound to this conversation|"
     r"(?:session|conversation|thread)\s+(?:not found|expired|does not exist|is unavailable)|"
     r"no conversation found with session id)",
     re.IGNORECASE,

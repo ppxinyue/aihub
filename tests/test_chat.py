@@ -698,3 +698,16 @@ class ChatTests(unittest.TestCase):
                         conn.close()
             finally:
                 svc.close()
+
+    def test_dead_session_error_matches_encrypted_history_binding_missing(self):
+        from aihub_runtime.sessions import is_dead_session_error
+
+        self.assertTrue(
+            is_dead_session_error(
+                "unexpected status 409 Conflict: upstream returned an error response: "
+                "encrypted history requires its original account; the binding is missing "
+                "(request id: 202612250344034461688198268d9d6axWRBXHQ)"
+            )
+        )
+        self.assertFalse(is_dead_session_error("unexpected status 429 Too Many Requests"))
+        self.assertFalse(is_dead_session_error("unexpected status 500 Internal Server Error"))
